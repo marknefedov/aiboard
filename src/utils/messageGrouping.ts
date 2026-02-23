@@ -1,7 +1,7 @@
 import type { Message } from '../store';
 
 /** A regular single message or a group of continuation steps */
-export type DisplayItem =
+type DisplayItem =
   | { type: 'message'; msg: Message; index: number }
   | { type: 'continuation-group'; steps: { msg: Message; index: number }[] };
 

@@ -1,8 +1,95 @@
-import { useAppStore, type Message, type ContextUsage } from '../store';
-import { buildMessagesPayload, extractThinking, parseUsage } from '../ai';
-import type { AIProvider, AIResponse, SendMessageParams } from './types';
+import { type Message, type ContextUsage } from '../store';
+import { extractThinking, parseUsage } from '../utils/aiParsing';
+import { SYSTEM_PROMPT } from '../prompt';
+import { formatFileContexts, type AIProvider, type AIResponse, type SendMessageParams, type ProviderConfig } from './types';
 
-async function fetchOpenRouter(payload: any, apiKey: string) {
+type MessagePart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail: string } };
+
+type OpenRouterMessage = {
+  role: string;
+  content: string | MessagePart[];
+};
+
+interface OpenRouterPayload {
+  model: string;
+  stream: boolean;
+  messages: OpenRouterMessage[];
+  temperature: number;
+}
+
+/** Build the OpenRouter messages array from conversation history */
+function buildMessagesPayload(
+  history: Message[],
+  currentPrompt: string | null,
+  imageBase64: string | null,
+  canvasJson: string | null,
+  viewportContext: string | null,
+  userImages?: string[],
+): OpenRouterMessage[] {
+  const messages: OpenRouterMessage[] = [
+    { role: 'system', content: SYSTEM_PROMPT },
+  ];
+
+  for (const msg of history) {
+    if (msg.role === 'user') {
+      const parts: MessagePart[] = [
+        { type: 'text', text: msg.content },
+      ];
+      if (msg.metadata?.imageBase64) {
+        parts.push({
+          type: 'image_url',
+          image_url: { url: msg.metadata.imageBase64, detail: 'low' },
+        });
+      }
+      if (msg.metadata?.userImages) {
+        for (const img of msg.metadata.userImages) {
+          parts.push({
+            type: 'image_url',
+            image_url: { url: img, detail: 'low' },
+          });
+        }
+      }
+      messages.push({ role: 'user', content: parts });
+    } else {
+      messages.push({ role: 'assistant', content: msg.metadata?.rawContent || msg.content });
+    }
+  }
+
+  if (currentPrompt !== null) {
+    const currentParts: MessagePart[] = [
+      { type: 'text', text: currentPrompt },
+    ];
+
+    if (canvasJson) {
+      currentParts.push({ type: 'text', text: `\n\n[System Context: Current Canvas JSON]\n\`\`\`json\n${canvasJson}\n\`\`\`` });
+    }
+    if (viewportContext) {
+      currentParts.push({ type: 'text', text: viewportContext });
+    }
+    if (imageBase64) {
+      currentParts.push({
+        type: 'image_url',
+        image_url: { url: imageBase64, detail: 'auto' },
+      });
+    }
+    if (userImages) {
+      for (const img of userImages) {
+        currentParts.push({
+          type: 'image_url',
+          image_url: { url: img, detail: 'auto' },
+        });
+      }
+    }
+
+    messages.push({ role: 'user', content: currentParts });
+  }
+
+  return messages;
+}
+
+async function fetchOpenRouter(payload: OpenRouterPayload, apiKey: string) {
   const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -23,8 +110,8 @@ async function fetchOpenRouter(payload: any, apiKey: string) {
 }
 
 export class OpenRouterProvider implements AIProvider {
-  async sendMessage(params: SendMessageParams): Promise<AIResponse> {
-    const { apiKey, model } = useAppStore.getState();
+  async sendMessage(params: SendMessageParams, config: ProviderConfig): Promise<AIResponse> {
+    const { apiKey, model } = config;
 
     if (!apiKey) {
       throw new Error('API key not configured.');
@@ -32,9 +119,7 @@ export class OpenRouterProvider implements AIProvider {
 
     // Build file context prefix if files are attached
     const filePrefix = params.fileContexts?.length
-      ? params.fileContexts.map(f =>
-          `[Referenced File: ${f.path}]\n\`\`\`${f.language}\n${f.content}\n\`\`\``
-        ).join('\n\n') + '\n\n'
+      ? formatFileContexts(params.fileContexts) + '\n\n'
       : '';
 
     const promptWithFiles = filePrefix + params.prompt;
@@ -108,8 +193,8 @@ export class OpenRouterProvider implements AIProvider {
     return { ...result, usage };
   }
 
-  async retryMessage(history: Message[], errorDetail: string): Promise<AIResponse> {
-    const { apiKey, model } = useAppStore.getState();
+  async retryMessage(history: Message[], errorDetail: string, config: ProviderConfig): Promise<AIResponse> {
+    const { apiKey, model } = config;
 
     if (!apiKey) {
       throw new Error('API key not configured.');
@@ -139,8 +224,8 @@ export class OpenRouterProvider implements AIProvider {
     return { ...result, usage };
   }
 
-  async getContextLimit(): Promise<number | null> {
-    const { apiKey, model } = useAppStore.getState();
+  async getContextLimit(config: ProviderConfig): Promise<number | null> {
+    const { apiKey, model } = config;
     if (!apiKey || !model) return null;
     try {
       const response = await fetch('https://openrouter.ai/api/v1/models', {
@@ -148,7 +233,7 @@ export class OpenRouterProvider implements AIProvider {
       });
       if (!response.ok) return null;
       const data = await response.json();
-      const found = data.data?.find((m: any) => m.id === model);
+      const found = data.data?.find((m: { id: string; context_length?: number }) => m.id === model);
       return found?.context_length ?? null;
     } catch {
       return null;

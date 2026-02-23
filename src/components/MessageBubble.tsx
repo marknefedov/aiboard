@@ -2,7 +2,7 @@ import { BrainCircuit, Layers } from 'lucide-react';
 import type { Message } from '../store';
 import { cleanAssistantResponse } from '../utils/aiParsing';
 
-export function ThoughtProcess({ reasoning, isThinking }: { reasoning: string, isThinking?: boolean }) {
+function ThoughtProcess({ reasoning, isThinking }: { reasoning: string, isThinking?: boolean }): React.ReactElement | null {
   if (!reasoning) return null;
   return (
     <details className="mb-3 group" open={isThinking}>
@@ -27,7 +27,7 @@ export function StreamingMessageBubble({
 }: { 
   streamingMessage: { content: string; reasoning: string | null };
   continuationTurn: number;
-}) {
+}): React.ReactElement {
   return (
     <div className="p-3 rounded-lg text-sm leading-relaxed bg-brand/10 border border-brand/20 mr-8 text-gray-200">
       <div className="flex items-center justify-between mb-2">
@@ -52,7 +52,7 @@ export function StreamingMessageBubble({
   );
 }
 
-export function MessageBubble({ msg }: { msg: Message }) {
+export function MessageBubble({ msg }: { msg: Message }): React.ReactElement {
   return (
     <div 
       className={`p-3 rounded-lg text-sm leading-relaxed ${
@@ -68,7 +68,7 @@ export function MessageBubble({ msg }: { msg: Message }) {
   );
 }
 
-export function ContinuationGroup({ steps }: { steps: { msg: Message; index: number }[] }) {
+export function ContinuationGroup({ steps }: { steps: { msg: Message; index: number }[] }): React.ReactElement {
   const finalStep = steps[steps.length - 1];
   const intermediateSteps = steps.slice(0, -1);
 

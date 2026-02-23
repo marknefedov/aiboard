@@ -7,15 +7,16 @@ import { SettingsModal } from './SettingsModal';
 import { useArchitect } from './useArchitect';
 import { groupMessages } from './utils/messageGrouping';
 import { MessageBubble, ContinuationGroup, StreamingMessageBubble } from './components/MessageBubble';
+import { ContextUsageBar } from './components/ContextUsageBar';
 import { FileExplorer } from './components/FileExplorer';
 import { useAppStore } from './store';
 
-export default function App() {
+export default function App(): React.ReactElement {
   const [excalidrawAPI, setExcalidrawAPI] = useState<ExcalidrawImperativeAPI | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showFileExplorer, setShowFileExplorer] = useState(false);
-  
-  const { 
+
+  const {
     prompt, setPrompt, isLoading, streamingMessage, messages, handleSubmit, apiKey, continuationTurn,
     pendingImages, handleImageSelect, removePendingImage,
     clearMessages, contextUsage, contextLimit, providerType,
@@ -30,30 +31,8 @@ export default function App() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, streamingMessage]);
 
-  // Group continuation messages into collapsed display items
   const displayItems = useMemo(() => groupMessages(messages), [messages]);
 
-  // Format token count for display (e.g., 1500 -> "1.5k", 128000 -> "128k")
-  const formatTokens = useCallback((n: number) => {
-    if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
-    return String(n);
-  }, []);
-
-  // Context usage ratio for progress bar
-  const usageRatio = useMemo(() => {
-    if (!contextUsage || !contextLimit) return null;
-    return Math.min(contextUsage.totalTokens / contextLimit, 1);
-  }, [contextUsage, contextLimit]);
-
-  // Color based on usage level
-  const usageColor = useMemo(() => {
-    if (usageRatio === null) return '';
-    if (usageRatio >= 0.9) return '#ef4444';  // red
-    if (usageRatio >= 0.7) return '#f59e0b';  // amber
-    return '#22c55e';                          // green
-  }, [usageRatio]);
-
-  // Clear file contexts when clearing chat
   const handleClearMessages = useCallback(() => {
     clearMessages();
     clearFileContexts();
@@ -64,8 +43,8 @@ export default function App() {
       {/* Canvas Area (Left) */}
       <div className="flex-1 relative border-r border-border-dark shadow-[0_0_40px_rgba(0,0,0,0.5)] z-10 flex flex-col">
         <div className="absolute inset-0">
-            <Excalidraw 
-            excalidrawAPI={setExcalidrawAPI} 
+            <Excalidraw
+            excalidrawAPI={setExcalidrawAPI}
             theme="dark"
             UIOptions={{
                 canvasActions: { loadScene: false, export: false, saveAsImage: false }
@@ -98,7 +77,7 @@ export default function App() {
                   <Trash2 className="w-4 h-4" />
                 </button>
               )}
-              <button 
+              <button
                 onClick={() => setShowSettings(true)}
                 className="p-1.5 hover:bg-border-dark rounded-md transition-colors text-gray-400 hover:text-white cursor-pointer"
               >
@@ -106,21 +85,8 @@ export default function App() {
               </button>
             </div>
           </div>
-          {contextUsage && contextLimit && usageRatio !== null && (
-            <div className="px-4 pb-2 -mt-1">
-              <div className="flex items-center justify-between text-[10px] font-mono text-gray-500 mb-1">
-                <span>Context</span>
-                <span style={{ color: usageColor }}>
-                  {formatTokens(contextUsage.totalTokens)} / {formatTokens(contextLimit)}
-                </span>
-              </div>
-              <div className="h-1 w-full bg-border-dark rounded-full overflow-hidden">
-                <div
-                  className="h-full rounded-full transition-all duration-500 ease-out"
-                  style={{ width: `${usageRatio * 100}%`, backgroundColor: usageColor }}
-                />
-              </div>
-            </div>
+          {contextUsage && contextLimit && (
+            <ContextUsageBar contextUsage={contextUsage} contextLimit={contextLimit} />
           )}
         </header>
 
@@ -244,7 +210,7 @@ export default function App() {
               >
                 <ImagePlus className="w-4 h-4" />
               </button>
-              <button 
+              <button
                 type="submit"
                 disabled={!prompt.trim() || isLoading}
                 className="p-1.5 bg-brand text-white rounded-lg hover:bg-brand-hover disabled:opacity-50 disabled:hover:bg-brand transition-colors shadow-[0_0_10px_rgba(255,51,102,0.4)] cursor-pointer"

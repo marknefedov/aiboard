@@ -3,7 +3,7 @@ import { Search, FileCode, X, Loader2, FolderOpen, Plus } from 'lucide-react';
 import { useAppStore } from '../store';
 import { searchOpenCodeFiles, readOpenCodeFile } from '../providers/opencode';
 
-export interface FileExplorerProps {
+interface FileExplorerProps {
   onClose: () => void;
 }
 
@@ -22,7 +22,78 @@ function getLanguageFromPath(path: string): string {
   return map[ext] || ext || 'text';
 }
 
-export function FileExplorer({ onClose }: FileExplorerProps) {
+function FileRowAction({ isLoading, attached }: { isLoading: boolean; attached: boolean }): React.ReactElement {
+  if (isLoading) {
+    return <Loader2 className="w-4 h-4 animate-spin text-gray-400 flex-shrink-0" />;
+  }
+  if (attached) {
+    return <span className="text-[11px] text-brand/60 flex-shrink-0">Added</span>;
+  }
+  return <Plus className="w-4 h-4 text-gray-500 flex-shrink-0" />;
+}
+
+interface ResultsPanelProps {
+  results: string[];
+  query: string;
+  searching: boolean;
+  loading: string | null;
+  isAttached: (path: string) => boolean;
+  onSelectFile: (path: string) => void;
+}
+
+function ResultsPanel({ results, query, searching, loading, isAttached, onSelectFile }: ResultsPanelProps): React.ReactElement {
+  if (results.length === 0 && query.trim() && !searching) {
+    return (
+      <div className="p-6 text-center text-sm text-gray-500">
+        No files found matching &quot;{query}&quot;
+      </div>
+    );
+  }
+
+  if (results.length === 0) {
+    return (
+      <div className="p-6 text-center text-sm text-gray-500">
+        Type to search files in your OpenCode project
+      </div>
+    );
+  }
+
+  return (
+    <div className="py-1">
+      {results.map((path) => {
+        const attached = isAttached(path);
+        const isLoading = loading === path;
+        const fileName = path.split('/').pop() || path;
+        const dirPath = path.split('/').slice(0, -1).join('/');
+
+        return (
+          <button
+            key={path}
+            type="button"
+            onClick={() => !attached && !isLoading && onSelectFile(path)}
+            disabled={attached || isLoading}
+            className={`w-full text-left px-4 py-2 flex items-center gap-3 transition-colors cursor-pointer ${
+              attached
+                ? 'bg-brand/5 text-gray-500'
+                : 'hover:bg-border-dark/50 text-gray-200'
+            } disabled:cursor-default`}
+          >
+            <FileCode className={`w-4 h-4 flex-shrink-0 ${attached ? 'text-brand/50' : 'text-gray-500'}`} />
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-mono truncate">{fileName}</div>
+              {dirPath && (
+                <div className="text-[11px] text-gray-500 font-mono truncate">{dirPath}</div>
+              )}
+            </div>
+            <FileRowAction isLoading={isLoading} attached={attached} />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function FileExplorer({ onClose }: FileExplorerProps): React.ReactElement {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<string[]>([]);
   const [searching, setSearching] = useState(false);
@@ -122,53 +193,14 @@ export function FileExplorer({ onClose }: FileExplorerProps) {
 
         {/* Results */}
         <div className="flex-1 overflow-y-auto min-h-0">
-          {results.length === 0 && query.trim() && !searching ? (
-            <div className="p-6 text-center text-sm text-gray-500">
-              No files found matching "{query}"
-            </div>
-          ) : results.length === 0 && !query.trim() ? (
-            <div className="p-6 text-center text-sm text-gray-500">
-              Type to search files in your OpenCode project
-            </div>
-          ) : (
-            <div className="py-1">
-              {results.map((path) => {
-                const attached = isAttached(path);
-                const isLoading = loading === path;
-                const fileName = path.split('/').pop() || path;
-                const dirPath = path.split('/').slice(0, -1).join('/');
-
-                return (
-                  <button
-                    key={path}
-                    type="button"
-                    onClick={() => !attached && !isLoading && handleSelectFile(path)}
-                    disabled={attached || isLoading}
-                    className={`w-full text-left px-4 py-2 flex items-center gap-3 transition-colors cursor-pointer ${
-                      attached
-                        ? 'bg-brand/5 text-gray-500'
-                        : 'hover:bg-border-dark/50 text-gray-200'
-                    } disabled:cursor-default`}
-                  >
-                    <FileCode className={`w-4 h-4 flex-shrink-0 ${attached ? 'text-brand/50' : 'text-gray-500'}`} />
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm font-mono truncate">{fileName}</div>
-                      {dirPath && (
-                        <div className="text-[11px] text-gray-500 font-mono truncate">{dirPath}</div>
-                      )}
-                    </div>
-                    {isLoading ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-gray-400 flex-shrink-0" />
-                    ) : attached ? (
-                      <span className="text-[11px] text-brand/60 flex-shrink-0">Added</span>
-                    ) : (
-                      <Plus className="w-4 h-4 text-gray-500 flex-shrink-0" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          <ResultsPanel
+            results={results}
+            query={query}
+            searching={searching}
+            loading={loading}
+            isAttached={isAttached}
+            onSelectFile={handleSelectFile}
+          />
         </div>
 
         {/* Footer with attached count */}
