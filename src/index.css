@@ -1,0 +1,13 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand: #ff3366;
+  --color-brand-hover: #ff1a53;
+  --color-bg-dark: #09090b;
+  --color-bg-panel: #18181b;
+  --color-border-dark: #27272a;
+}
+
+body {
+  @apply bg-bg-dark text-gray-100 antialiased h-screen w-screen overflow-hidden;
+}
