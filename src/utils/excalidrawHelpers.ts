@@ -1,0 +1,200 @@
+import { exportToBlob, convertToExcalidrawElements, restoreElements } from '@excalidraw/excalidraw';
+import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types';
+import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
+import { blobToBase64 } from '../ai';
+
+export async function getCanvasSnapshot(api: ExcalidrawImperativeAPI) {
+  const elements = api.getSceneElements();
+  const appState = api.getAppState();
+  let imageBlob: Blob | null = null;
+  let imageBase64: string | null = null;
+  
+  // Filter out elements with invalid dimensions that would crash exportToBlob
+  const validElements = elements.filter((el: any) => {
+    if (!Number.isFinite(el.x) || !Number.isFinite(el.y)) return false;
+    if (!Number.isFinite(el.width) || !Number.isFinite(el.height)) return false;
+    // Linear elements (arrow/line) need at least 2 points
+    if ((el.type === 'arrow' || el.type === 'line') && (!el.points || el.points.length < 2)) return false;
+    // Non-linear elements need non-zero dimensions
+    if (el.type !== 'arrow' && el.type !== 'line' && el.width === 0 && el.height === 0) return false;
+    return true;
+  });
+
+  if (validElements.length > 0) {
+    try {
+      imageBlob = await exportToBlob({
+        elements: validElements,
+        mimeType: "image/jpeg",
+        appState,
+        quality: 0.8,
+        files: api.getFiles()
+      });
+      if (imageBlob) {
+        imageBase64 = await blobToBase64(imageBlob);
+      }
+    } catch (err) {
+      console.error("exportToBlob failed, continuing without screenshot:", err);
+    }
+  }
+
+  // Task 3: Enriched JSON with relationship data
+  const ALLOWED_KEYS = [
+    'type', 'id', 'x', 'y', 'width', 'height', 'strokeColor', 'backgroundColor',
+    'fillStyle', 'strokeWidth', 'text', 'containerId', 'fontSize', 'startBinding',
+    'endBinding', 'points', 'startArrowhead', 'endArrowhead', 'boundElements',
+    'groupIds', 'angle', 'opacity', 'roughness', 'roundness'
+  ];
+
+  const canvasJson = JSON.stringify(elements.map((e: any) => {
+    const base: Record<string, any> = {};
+    for (const key of ALLOWED_KEYS) {
+      if (e[key] !== undefined) {
+        // Skip default states to save tokens
+        if (key === 'angle' && e.angle === 0) continue;
+        if (key === 'opacity' && e.opacity === 100) continue;
+        if ((key === 'boundElements' || key === 'groupIds') && e[key].length === 0) continue;
+        if (key === 'width' && e.type !== 'arrow' && e.type !== 'line' && e.width === 0) continue;
+        if (key === 'height' && e.type !== 'arrow' && e.type !== 'line' && e.height === 0) continue;
+
+        base[key] = e[key];
+      }
+    }
+    return base;
+  }), null, 2);
+
+  // Task 5: Viewport context
+  const zoom = appState.zoom?.value ?? 1;
+  const scrollX = appState.scrollX ?? 0;
+  const scrollY = appState.scrollY ?? 0;
+  const viewportWidth = appState.width ?? window.innerWidth;
+  const viewportHeight = appState.height ?? window.innerHeight;
+
+  // Compute visible scene bounds
+  const visibleLeft = -scrollX;
+  const visibleTop = -scrollY;
+  const visibleRight = visibleLeft + viewportWidth / zoom;
+  const visibleBottom = visibleTop + viewportHeight / zoom;
+
+  const viewportContext = `\n\n[System Context: Viewport]\nThe user is currently viewing the canvas area from (${Math.round(visibleLeft)}, ${Math.round(visibleTop)}) to (${Math.round(visibleRight)}, ${Math.round(visibleBottom)}) at ${Math.round(zoom * 100)}% zoom. Place new elements within or near these bounds.`;
+
+  return { elements, imageBlob, imageBase64, canvasJson, viewportContext };
+}
+
+function hydrateNewElements(
+  newSkeletons: any[], 
+  existingMap: Map<string, ExcalidrawElement>
+): { elements: ExcalidrawElement[]; error?: string } {
+  // Collect existing elements referenced by new arrow/line bindings so
+  // convertToExcalidrawElements can resolve start/end bindings correctly.
+  const referencedIds = new Set<string>();
+  for (const sk of newSkeletons) {
+    if (sk.type === 'arrow' || sk.type === 'line') {
+      if (sk.start?.id && existingMap.has(sk.start.id)) referencedIds.add(sk.start.id);
+      if (sk.end?.id && existingMap.has(sk.end.id)) referencedIds.add(sk.end.id);
+    }
+  }
+  const contextElements = Array.from(referencedIds).map(id => existingMap.get(id)!);
+  const newSkeletonIds = new Set(newSkeletons.map((s: any) => s.id).filter(Boolean));
+
+  // Pass context elements + new skeletons so arrow bindings resolve
+  const skeletonsWithContext = [...contextElements, ...newSkeletons];
+
+  try {
+    const allHydrated = convertToExcalidrawElements(skeletonsWithContext, { regenerateIds: false }) as ExcalidrawElement[];
+    // Filter out the context elements — they're already in mergedMap
+    return { 
+      elements: allHydrated.filter(el => newSkeletonIds.has(el.id) || !existingMap.has(el.id)) 
+    };
+  } catch (convertError: any) {
+    console.warn("Element hydration convertError:", convertError);
+    // Fallback: try restoreElements for more lenient hydration
+    try {
+      const restored = restoreElements(newSkeletons, null, { 
+        refreshDimensions: true, 
+        repairBindings: true 
+      }) as ExcalidrawElement[];
+      return { elements: restored };
+    } catch (restoreError: any) {
+      return { 
+        elements: [],
+        error: `Element hydration failed: ${convertError.message}` 
+      };
+    }
+  }
+}
+
+/**
+ * Hydrate AI-generated skeleton elements into valid Excalidraw elements.
+ * Splits elements into new (hydrated via convertToExcalidrawElements) and 
+ * modifications to existing elements (spread-merged).
+ */
+export function applyCanvasUpdate(
+  aiElements: any[],
+  api: ExcalidrawImperativeAPI
+): { applied: boolean; error?: string } {
+  try {
+    const existingElements = api.getSceneElements();
+
+    if (aiElements.length === 1 && aiElements[0].type === 'clear_canvas') {
+      // Clear canvas request
+      api.updateScene({ 
+        elements: existingElements.map(el => ({ ...el, isDeleted: true }) as any) 
+      });
+      return { applied: true };
+    }
+
+    if (aiElements.length === 0) {
+      return { applied: true }; // No changes
+    }
+
+    const existingMap = new Map<string, ExcalidrawElement>(
+      existingElements.map(el => [el.id, el])
+    );
+
+    // Separate into modifications/deletions vs new elements
+    const modifications: any[] = [];
+    const newSkeletons: any[] = [];
+
+    for (const el of aiElements) {
+      if (el.id && existingMap.has(el.id)) {
+        modifications.push(el);
+      } else {
+        newSkeletons.push(el);
+      }
+    }
+
+    // Start with existing elements, apply modifications
+    const mergedMap = new Map<string, any>(
+      existingElements.map(el => [el.id, el])
+    );
+
+    for (const mod of modifications) {
+      const existing = mergedMap.get(mod.id);
+      if (existing) {
+        mergedMap.set(mod.id, { ...existing, ...mod });
+      }
+    }
+
+    // Hydrate new elements using convertToExcalidrawElements
+    if (newSkeletons.length > 0) {
+      const { elements: hydratedNew, error } = hydrateNewElements(newSkeletons, existingMap);
+      
+      if (error) {
+        return { applied: false, error };
+      }
+
+      // Add hydrated elements to the map
+      for (const el of hydratedNew) {
+        mergedMap.set(el.id, el);
+      }
+    }
+
+    // Apply the final scene update
+    const finalElements = Array.from(mergedMap.values());
+    api.updateScene({ elements: finalElements as any });
+
+    return { applied: true };
+  } catch (err: any) {
+    return { applied: false, error: `Scene update failed: ${err.message}` };
+  }
+}

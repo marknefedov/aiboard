@@ -5,11 +5,13 @@ export interface Message {
   role: 'user' | 'assistant';
   content: string;
   reasoning?: string;
-  rawContent?: string;    // Unstripped AI response (includes canvas_update blocks) for history
-  imageBase64?: string;   // Canvas snapshot at time of user message for multi-turn context
-  userImages?: string[];  // User-attached images (base64 data URLs)
-  isContinuation?: boolean; // True for intermediate turns in a multi-step canvas update
-  continuationStep?: number; // Which step number (1-indexed) in a multi-step sequence
+  metadata?: {
+    rawContent?: string;    // Unstripped AI response (includes canvas_update blocks) for history
+    imageBase64?: string;   // Canvas snapshot at time of user message for multi-turn context
+    userImages?: string[];  // User-attached images (base64 data URLs)
+    isContinuation?: boolean; // True for intermediate turns in a multi-step canvas update
+    continuationStep?: number; // Which step number (1-indexed) in a multi-step sequence
+  };
 }
 
 interface AppState {

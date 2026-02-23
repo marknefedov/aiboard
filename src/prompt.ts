@@ -63,11 +63,11 @@ Use \`start\` and \`end\` with the target element's \`id\` to create bound arrow
 \`\`\`
 
 **CRITICAL RULES:**
-1. ONLY use valid element types: \`rectangle\`, \`diamond\`, \`ellipse\`, \`arrow\`, \`line\`, \`text\`.
+1. ONLY use valid element types: \`rectangle\`, \`diamond\`, \`ellipse\`, \`arrow\`, \`line\`, \`text\` (or \`clear_canvas\` to reset).
 2. Generate a unique descriptive ID string (at least 12 chars) for every new element. Use a pattern like \`component-name-random\`.
 3. We are MERGING your output. Do NOT re-output existing elements unless you are intentionally modifying them. To add new components, just output the new elements.
 4. To modify an existing element, output its \`id\` with only the changed properties.
-5. To delete an existing element, output its \`id\` with \`"isDeleted": true\`. To clear the ENTIRE canvas, output an empty array \`[]\`.
+5. To delete an existing element, output its \`id\` with \`"isDeleted": true\`. To clear the ENTIRE canvas, output \`[{"type": "clear_canvas"}]\`.
 6. For shapes with labels, ALWAYS use the \`label\` property instead of creating a separate text element. This ensures the text stays bound to its shape.
 7. For arrows, ALWAYS use \`start\` and \`end\` with element IDs to create proper bindings. This ensures arrows stay attached when shapes are moved.
 8. Use distinct colors to differentiate system components (e.g., blue for frontend, green for database, orange for message queues). Make it look beautiful and professional.
