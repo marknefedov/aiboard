@@ -14,6 +14,12 @@ export interface Message {
   };
 }
 
+export interface ContextUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
 interface AppState {
   apiKey: string;
   setApiKey: (key: string) => void;
@@ -22,6 +28,10 @@ interface AppState {
   messages: Message[];
   addMessage: (msg: Message) => void;
   clearMessages: () => void;
+  contextUsage: ContextUsage | null;
+  setContextUsage: (usage: ContextUsage | null) => void;
+  contextLimit: number | null;
+  setContextLimit: (limit: number | null) => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -33,7 +43,11 @@ export const useAppStore = create<AppState>()(
       setModel: (model) => set({ model }),
       messages: [],
       addMessage: (msg) => set((state) => ({ messages: [...state.messages, msg] })),
-      clearMessages: () => set({ messages: [] }),
+      clearMessages: () => set({ messages: [], contextUsage: null }),
+      contextUsage: null,
+      setContextUsage: (contextUsage) => set({ contextUsage }),
+      contextLimit: null,
+      setContextLimit: (contextLimit) => set({ contextLimit }),
     }),
     {
       name: 'researchai-storage',

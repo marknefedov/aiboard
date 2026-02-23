@@ -1,8 +1,8 @@
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { Excalidraw } from '@excalidraw/excalidraw';
 import '@excalidraw/excalidraw/index.css';
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
-import { Send, Settings as SettingsIcon, Loader2, Sparkles, MessageSquare, ImagePlus, X } from 'lucide-react';
+import { Send, Settings as SettingsIcon, Loader2, Sparkles, MessageSquare, ImagePlus, X, Trash2 } from 'lucide-react';
 import { SettingsModal } from './SettingsModal';
 import { useArchitect } from './useArchitect';
 import { groupMessages } from './utils/messageGrouping';
@@ -15,6 +15,7 @@ export default function App() {
   const { 
     prompt, setPrompt, isLoading, streamingMessage, messages, handleSubmit, apiKey, continuationTurn,
     pendingImages, handleImageSelect, removePendingImage,
+    clearMessages, contextUsage, contextLimit,
   } = useArchitect(excalidrawAPI, setShowSettings);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -27,13 +28,33 @@ export default function App() {
   // Group continuation messages into collapsed display items
   const displayItems = useMemo(() => groupMessages(messages), [messages]);
 
+  // Format token count for display (e.g., 1500 -> "1.5k", 128000 -> "128k")
+  const formatTokens = useCallback((n: number) => {
+    if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
+    return String(n);
+  }, []);
+
+  // Context usage ratio for progress bar
+  const usageRatio = useMemo(() => {
+    if (!contextUsage || !contextLimit) return null;
+    return Math.min(contextUsage.totalTokens / contextLimit, 1);
+  }, [contextUsage, contextLimit]);
+
+  // Color based on usage level
+  const usageColor = useMemo(() => {
+    if (usageRatio === null) return '';
+    if (usageRatio >= 0.9) return '#ef4444';  // red
+    if (usageRatio >= 0.7) return '#f59e0b';  // amber
+    return '#22c55e';                          // green
+  }, [usageRatio]);
+
   return (
-    <div className="flex h-screen w-screen bg-[#09090b] text-gray-100 overflow-hidden font-sans">
+    <div className="flex h-screen w-screen bg-bg-dark text-gray-100 overflow-hidden font-sans">
       {/* Canvas Area (Left) */}
-      <div className="flex-1 relative border-r border-[#27272a] shadow-[0_0_40px_rgba(0,0,0,0.5)] z-10 flex flex-col">
+      <div className="flex-1 relative border-r border-border-dark shadow-[0_0_40px_rgba(0,0,0,0.5)] z-10 flex flex-col">
         <div className="absolute inset-0">
             <Excalidraw 
-            excalidrawAPI={(api) => setExcalidrawAPI(api)} 
+            excalidrawAPI={setExcalidrawAPI} 
             theme="dark"
             UIOptions={{
                 canvasActions: { loadScene: false, export: false, saveAsImage: false }
@@ -43,18 +64,48 @@ export default function App() {
       </div>
 
       {/* Chat Area (Right) */}
-      <div className="w-[400px] flex flex-col bg-[#18181b] z-20">
-        <header className="h-14 border-b border-[#27272a] flex items-center justify-between px-4 bg-[#09090b]/40 backdrop-blur-sm">
-          <div className="flex items-center gap-2">
-             <MessageSquare className="w-4 h-4 text-gray-400" />
-             <span className="font-medium text-sm text-gray-200">AI Architect</span>
+      <div className="w-[400px] flex flex-col bg-bg-panel z-20">
+        <header className="border-b border-border-dark bg-bg-dark/40 backdrop-blur-sm">
+          <div className="h-14 flex items-center justify-between px-4">
+            <div className="flex items-center gap-2">
+               <MessageSquare className="w-4 h-4 text-gray-400" />
+               <span className="font-medium text-sm text-gray-200">AI Architect</span>
+            </div>
+            <div className="flex items-center gap-1">
+              {messages.length > 0 && (
+                <button
+                  onClick={clearMessages}
+                  disabled={isLoading}
+                  className="p-1.5 hover:bg-border-dark rounded-md transition-colors text-gray-400 hover:text-white disabled:opacity-50 cursor-pointer"
+                  title="Clear chat history (keeps canvas)"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+              <button 
+                onClick={() => setShowSettings(true)}
+                className="p-1.5 hover:bg-border-dark rounded-md transition-colors text-gray-400 hover:text-white cursor-pointer"
+              >
+                <SettingsIcon className="w-4 h-4" />
+              </button>
+            </div>
           </div>
-          <button 
-            onClick={() => setShowSettings(true)}
-            className="p-1.5 hover:bg-[#27272a] rounded-md transition-colors text-gray-400 hover:text-white cursor-pointer"
-          >
-            <SettingsIcon className="w-4 h-4" />
-          </button>
+          {contextUsage && contextLimit && usageRatio !== null && (
+            <div className="px-4 pb-2 -mt-1">
+              <div className="flex items-center justify-between text-[10px] font-mono text-gray-500 mb-1">
+                <span>Context</span>
+                <span style={{ color: usageColor }}>
+                  {formatTokens(contextUsage.totalTokens)} / {formatTokens(contextLimit)}
+                </span>
+              </div>
+              <div className="h-1 w-full bg-border-dark rounded-full overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all duration-500 ease-out"
+                  style={{ width: `${usageRatio * 100}%`, backgroundColor: usageColor }}
+                />
+              </div>
+            </div>
+          )}
         </header>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4 scroll-smooth">
@@ -74,7 +125,7 @@ export default function App() {
             return <ContinuationGroup key={`cg-${di}`} steps={item.steps} />;
           })}
           {isLoading && !streamingMessage && (
-            <div className="flex items-center gap-2 text-gray-500 text-sm p-3 bg-[#18181b] mr-8 rounded-lg border border-[#27272a] w-fit">
+            <div className="flex items-center gap-2 text-gray-500 text-sm p-3 bg-bg-panel mr-8 rounded-lg border border-border-dark w-fit">
               <Loader2 className="w-4 h-4 animate-spin" />
               <span>{continuationTurn > 1 ? `Preparing step ${continuationTurn}...` : 'Analyzing canvas...'}</span>
             </div>
@@ -85,7 +136,7 @@ export default function App() {
           <div ref={messagesEndRef} />
         </div>
 
-        <div className="p-4 bg-[#09090b]/80 backdrop-blur-md border-t border-[#27272a]">
+        <div className="p-4 bg-bg-dark/80 backdrop-blur-md border-t border-border-dark">
           <input
             ref={fileInputRef}
             type="file"
@@ -98,7 +149,7 @@ export default function App() {
             <div className="flex gap-2 mb-2 flex-wrap">
               {pendingImages.map((img, i) => (
                 <div key={i} className="relative group">
-                  <img src={img} className="w-12 h-12 object-cover rounded-md border border-[#27272a]" />
+                  <img src={img} className="w-12 h-12 object-cover rounded-md border border-border-dark" />
                   <button
                     type="button"
                     onClick={() => removePendingImage(i)}
@@ -115,7 +166,7 @@ export default function App() {
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder={apiKey ? "Describe architectural changes..." : "Configure API Key first..."}
-              className="w-full bg-[#18181b] border border-[#27272a] rounded-xl pl-4 pr-20 py-3 text-sm focus:outline-none focus:ring-1 focus:ring-[#ff3366] transition-all resize-none font-mono text-gray-200 placeholder:text-gray-600 shadow-inner"
+              className="w-full bg-bg-panel border border-border-dark rounded-xl pl-4 pr-20 py-3 text-sm focus:outline-none focus:ring-1 focus:ring-brand transition-all resize-none font-mono text-gray-200 placeholder:text-gray-600 shadow-inner"
               rows={3}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -129,7 +180,7 @@ export default function App() {
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isLoading}
-                className="p-1.5 text-gray-400 hover:text-white hover:bg-[#27272a] rounded-lg disabled:opacity-50 transition-colors cursor-pointer"
+                className="p-1.5 text-gray-400 hover:text-white hover:bg-border-dark rounded-lg disabled:opacity-50 transition-colors cursor-pointer"
                 title="Attach images"
               >
                 <ImagePlus className="w-4 h-4" />
@@ -137,7 +188,7 @@ export default function App() {
               <button 
                 type="submit"
                 disabled={!prompt.trim() || isLoading}
-                className="p-1.5 bg-[#ff3366] text-white rounded-lg hover:bg-[#ff1a53] disabled:opacity-50 disabled:hover:bg-[#ff3366] transition-colors shadow-[0_0_10px_rgba(255,51,102,0.4)] cursor-pointer"
+                className="p-1.5 bg-brand text-white rounded-lg hover:bg-brand-hover disabled:opacity-50 disabled:hover:bg-brand transition-colors shadow-[0_0_10px_rgba(255,51,102,0.4)] cursor-pointer"
               >
                 <Send className="w-4 h-4" />
               </button>

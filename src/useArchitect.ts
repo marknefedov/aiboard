@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
 import { useAppStore } from './store';
-import { askOpenRouter, askOpenRouterRetry } from './ai';
+import { askOpenRouter, askOpenRouterRetry, fetchModelContextLength } from './ai';
 import { extractCanvasUpdate, cleanAssistantResponse } from './utils/aiParsing';
 import { getCanvasSnapshot, applyCanvasUpdate } from './utils/excalidrawHelpers';
 
@@ -9,7 +9,6 @@ const MAX_RETRY_ATTEMPTS = 2;
 const MAX_CONTINUATION_TURNS = 10;
 const CONTINUATION_MARKER = '<!-- CONTINUE -->';
 
-export { cleanAssistantResponse }; // Exported for App.tsx
 
 /**
  * Check if a response contains the continuation marker.
@@ -70,20 +69,20 @@ async function retryCanvasUpdate(
 async function tryApplyCanvasUpdate(
   responseText: string,
   api: ExcalidrawImperativeAPI
-): Promise<string> {
+): Promise<{ warning: string; hadUpdate: boolean }> {
   const updateResult = extractCanvasUpdate(responseText);
 
-  if (updateResult === null) return ''; // No canvas_update block — not an error
+  if (updateResult === null) return { warning: '', hadUpdate: false }; // No canvas_update block — not an error
 
   if (updateResult.ok) {
     const applyResult = applyCanvasUpdate(updateResult.elements, api);
 
-    if (applyResult.applied) return '';
+    if (applyResult.applied) return { warning: '', hadUpdate: true };
 
-    return await retryCanvasUpdate(applyResult.error || 'Unknown hydration error', api);
+    return { warning: await retryCanvasUpdate(applyResult.error || 'Unknown hydration error', api), hadUpdate: true };
   }
 
-  return await retryCanvasUpdate(updateResult.error, api);
+  return { warning: await retryCanvasUpdate(updateResult.error, api), hadUpdate: true };
 }
 
 export interface TurnContext {
@@ -105,15 +104,27 @@ export function useArchitect(
   const [continuationTurn, setContinuationTurn] = useState(0); // 0 = not in continuation, 1+ = current step number
   const [pendingImages, setPendingImages] = useState<string[]>([]);
   
-  const { messages, addMessage, apiKey } = useAppStore();
+  const { messages, addMessage, clearMessages, apiKey, model, setContextUsage, setContextLimit, contextUsage, contextLimit } = useAppStore();
 
-  const addPendingImage = (base64: string) => {
+  // Fetch model context length when model or apiKey changes
+  const fetchedModelRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!apiKey || !model) return;
+    if (fetchedModelRef.current === model) return; // Already fetched for this model
+    fetchedModelRef.current = model;
+    setContextLimit(null); // Reset while loading
+    fetchModelContextLength(apiKey, model).then((limit) => {
+      if (limit !== null) setContextLimit(limit);
+    });
+  }, [apiKey, model, setContextLimit]);
+
+  function addPendingImage(base64: string): void {
     setPendingImages(prev => [...prev, base64]);
-  };
+  }
 
-  const removePendingImage = (index: number) => {
+  function removePendingImage(index: number): void {
     setPendingImages(prev => prev.filter((_, i) => i !== index));
-  };
+  }
 
   /**
    * Helper to process a single turn (initial, continuation, or validation)
@@ -148,7 +159,7 @@ export function useArchitect(
 
     // Stream the AI response
     setStreamingMessage({ content: '', reasoning: null });
-    const { content: responseText, reasoning } = await askOpenRouter(
+    const { content: responseText, reasoning, usage } = await askOpenRouter(
       ctx.prompt,
       imageBase64,
       canvasJson,
@@ -162,9 +173,13 @@ export function useArchitect(
     );
     setStreamingMessage(null);
 
+    // Update context usage tracking
+    if (usage) {
+      setContextUsage(usage);
+    }
+
     // Apply canvas update (with retry logic)
-    const canvasWarning = await tryApplyCanvasUpdate(responseText, excalidrawAPI);
-    const hadCanvasUpdate = extractCanvasUpdate(responseText) !== null;
+    const { warning: canvasWarning, hadUpdate: hadCanvasUpdate } = await tryApplyCanvasUpdate(responseText, excalidrawAPI);
 
     // Check for continuation marker BEFORE stripping it
     const shouldContinue = hasContinuationMarker(responseText);
@@ -293,5 +308,8 @@ export function useArchitect(
     pendingImages,
     handleImageSelect,
     removePendingImage,
+    clearMessages,
+    contextUsage,
+    contextLimit,
   };
 }

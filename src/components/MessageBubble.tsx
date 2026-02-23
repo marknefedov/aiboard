@@ -14,7 +14,7 @@ export function ThoughtProcess({ reasoning, isThinking }: { reasoning: string, i
           <span>View thought process</span>
         )}
       </summary>
-      <div className="mt-2 p-3 bg-[#18181b]/50 border border-[#27272a] rounded-md text-[12px] text-gray-400 font-mono italic whitespace-pre-wrap leading-relaxed">
+      <div className="mt-2 p-3 bg-bg-panel/50 border border-border-dark rounded-md text-[12px] text-gray-400 font-mono italic whitespace-pre-wrap leading-relaxed">
         {reasoning}
       </div>
     </details>
@@ -29,9 +29,9 @@ export function StreamingMessageBubble({
   continuationTurn: number;
 }) {
   return (
-    <div className="p-3 rounded-lg text-sm leading-relaxed bg-[#ff3366]/10 border border-[#ff3366]/20 mr-8 text-gray-200">
+    <div className="p-3 rounded-lg text-sm leading-relaxed bg-brand/10 border border-brand/20 mr-8 text-gray-200">
       <div className="flex items-center justify-between mb-2">
-        <div className="text-xs font-semibold text-[#ff3366]">
+        <div className="text-xs font-semibold text-brand">
           {continuationTurn > 1 ? `Architect (step ${continuationTurn})` : 'Architect (thinking...)'}
         </div>
         {continuationTurn > 1 && (
@@ -46,7 +46,7 @@ export function StreamingMessageBubble({
       )}
       <div className="whitespace-pre-wrap font-mono text-[13px]">
         {cleanAssistantResponse(streamingMessage.content).replace(/<!--\s*CONTINUE\s*-->/g, '')}
-        <span className="inline-block w-1.5 h-4 bg-[#ff3366] ml-1 animate-pulse align-middle" />
+        <span className="inline-block w-1.5 h-4 bg-brand ml-1 animate-pulse align-middle" />
       </div>
     </div>
   );
@@ -57,11 +57,11 @@ export function MessageBubble({ msg }: { msg: Message }) {
     <div 
       className={`p-3 rounded-lg text-sm leading-relaxed ${
         msg.role === 'user' 
-          ? 'bg-[#27272a] ml-8 border border-[#3f3f46]' 
-          : 'bg-[#ff3366]/10 border border-[#ff3366]/20 mr-8 text-gray-200'
+          ? 'bg-border-dark ml-8 border border-[#3f3f46]' 
+          : 'bg-brand/10 border border-brand/20 mr-8 text-gray-200'
       }`}
     >
-      {msg.role === 'assistant' && <div className="text-xs font-semibold text-[#ff3366] mb-2">Architect</div>}
+      {msg.role === 'assistant' && <div className="text-xs font-semibold text-brand mb-2">Architect</div>}
       {msg.reasoning && <ThoughtProcess reasoning={msg.reasoning} />}
       <div className="whitespace-pre-wrap font-mono text-[13px]">{msg.content}</div>
     </div>
@@ -75,9 +75,9 @@ export function ContinuationGroup({ steps }: { steps: { msg: Message; index: num
   return (
     <div className="space-y-2">
       {/* Final step message — always visible */}
-      <div className="p-3 rounded-lg text-sm leading-relaxed bg-[#ff3366]/10 border border-[#ff3366]/20 mr-8 text-gray-200">
+      <div className="p-3 rounded-lg text-sm leading-relaxed bg-brand/10 border border-brand/20 mr-8 text-gray-200">
         <div className="flex items-center justify-between mb-2">
-          <div className="text-xs font-semibold text-[#ff3366]">Architect</div>
+          <div className="text-xs font-semibold text-brand">Architect</div>
           <div className="flex items-center gap-1.5 text-[11px] text-gray-500">
             <Layers className="w-3 h-3" />
             <span>Built in {steps.length} {steps.length === 1 ? 'step' : 'steps'}</span>
@@ -93,7 +93,7 @@ export function ContinuationGroup({ steps }: { steps: { msg: Message; index: num
             </summary>
             <div className="mt-2 space-y-2">
               {intermediateSteps.map((step, si) => (
-                <div key={si} className="p-2.5 bg-[#18181b]/60 border border-[#27272a] rounded-md">
+                <div key={si} className="p-2.5 bg-bg-panel/60 border border-border-dark rounded-md">
                   <div className="text-[11px] font-medium text-gray-500 mb-1.5">Step {step.msg.metadata?.continuationStep}</div>
                   {step.msg.reasoning && (
                     <details className="mb-2">
@@ -101,7 +101,7 @@ export function ContinuationGroup({ steps }: { steps: { msg: Message; index: num
                         <BrainCircuit className="w-3 h-3" />
                         <span>Thought process</span>
                       </summary>
-                      <div className="mt-1.5 p-2 bg-[#09090b]/50 border border-[#27272a] rounded text-[11px] text-gray-500 font-mono italic whitespace-pre-wrap leading-relaxed">
+                      <div className="mt-1.5 p-2 bg-bg-dark/50 border border-border-dark rounded text-[11px] text-gray-500 font-mono italic whitespace-pre-wrap leading-relaxed">
                         {step.msg.reasoning}
                       </div>
                     </details>

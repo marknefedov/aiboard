@@ -1,5 +1,35 @@
-import { useAppStore, type Message } from './store';
+import { useAppStore, type Message, type ContextUsage } from './store';
 import { SYSTEM_PROMPT } from './prompt';
+
+export interface AIResponse {
+  content: string;
+  reasoning: string | null;
+  usage: ContextUsage | null;
+}
+
+/** Fetch context length for the current model from OpenRouter */
+export async function fetchModelContextLength(apiKey: string, modelId: string): Promise<number | null> {
+  try {
+    const response = await fetch('https://openrouter.ai/api/v1/models', {
+      headers: { 'Authorization': `Bearer ${apiKey}` },
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const model = data.data?.find((m: any) => m.id === modelId);
+    return model?.context_length ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function parseUsage(data: any): ContextUsage | null {
+  if (!data?.usage) return null;
+  return {
+    promptTokens: data.usage.prompt_tokens ?? 0,
+    completionTokens: data.usage.completion_tokens ?? 0,
+    totalTokens: data.usage.total_tokens ?? (data.usage.prompt_tokens ?? 0) + (data.usage.completion_tokens ?? 0),
+  };
+}
 
 function extractThinking(content: string, reasoning: string | null) {
   if (reasoning || !content.includes('<think>')) {
@@ -7,10 +37,6 @@ function extractThinking(content: string, reasoning: string | null) {
   }
 
   const startIdx = content.indexOf('<think>');
-  if (startIdx === -1) {
-    return { content, reasoning };
-  }
-
   const endIdx = content.indexOf('</think>', startIdx + 7);
   if (endIdx !== -1) {
     return {
@@ -141,7 +167,7 @@ export async function askOpenRouter(
   history: Message[],
   onUpdate?: (chunk: { content: string; reasoning: string | null }) => void,
   userImages?: string[],
-): Promise<{ content: string; reasoning: string | null }> {
+): Promise<AIResponse> {
   const { apiKey, model } = useAppStore.getState();
 
   if (!apiKey) {
@@ -161,6 +187,7 @@ export async function askOpenRouter(
 
   let fullContent = "";
   let fullReasoning = "";
+  let usage: ContextUsage | null = null;
 
   if (payload.stream && response.body) {
     const reader = response.body.getReader();
@@ -189,6 +216,8 @@ export async function askOpenRouter(
                 onUpdate(extractThinking(fullContent, fullReasoning || null));
               }
             }
+            // Capture usage from the final chunk (OpenRouter includes it on the last event)
+            usage = parseUsage(data) ?? usage;
           } catch (e) {
             // Partial JSON or other parse error, ignore
           }
@@ -196,13 +225,16 @@ export async function askOpenRouter(
       }
     }
     
-    return extractThinking(fullContent, fullReasoning || null);
+    const result = extractThinking(fullContent, fullReasoning || null);
+    return { ...result, usage };
   }
 
   // Non-streaming fallback
   const data = await response.json();
   const message = data.choices[0].message;
-  return extractThinking(message.content || "", message.reasoning || null);
+  usage = parseUsage(data);
+  const result = extractThinking(message.content || "", message.reasoning || null);
+  return { ...result, usage };
 }
 
 /**
@@ -212,7 +244,7 @@ export async function askOpenRouter(
 export async function askOpenRouterRetry(
   history: Message[],
   errorDetail: string,
-): Promise<{ content: string; reasoning: string | null }> {
+): Promise<AIResponse> {
   const { apiKey, model } = useAppStore.getState();
 
   if (!apiKey) {
@@ -239,5 +271,7 @@ export async function askOpenRouterRetry(
 
   const data = await response.json();
   const message = data.choices[0].message;
-  return extractThinking(message.content || "", message.reasoning || null);
+  const usage = parseUsage(data);
+  const result = extractThinking(message.content || "", message.reasoning || null);
+  return { ...result, usage };
 }
