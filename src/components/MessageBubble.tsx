@@ -1,8 +1,7 @@
 import { BrainCircuit, Layers, Clock, FileCode, Image as ImageIcon, Terminal, Check, Loader2, AlertCircle, Activity, GitBranch, RefreshCw, FileDiff, Milestone } from 'lucide-react';
-import type { Message } from '../store';
-import type { ActivityItem } from '../providers/types';
+import type { Message, QueuedMessage } from '../store';
+import type { ActivityItem } from '../domain/IAIProvider';
 import { cleanAssistantResponse } from '../utils/aiParsing';
-import type { QueuedMessage } from '../useArchitect';
 
 /* ------------------------------------------------------------------ */
 /*  ThoughtProcess                                                     */

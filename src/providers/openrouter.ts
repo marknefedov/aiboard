@@ -1,7 +1,7 @@
 import { type Message, type ContextUsage } from '../store';
 import { extractThinking, parseUsage } from '../utils/aiParsing';
 import { SYSTEM_PROMPT } from '../prompt';
-import { formatFileContexts, type AIProvider, type AIResponse, type SendMessageParams, type ProviderConfig } from './types';
+import { formatFileContexts, type IAIProvider, type AIResponse, type SendMessageParams, type ProviderConfig } from './types';
 
 type MessagePart =
   | { type: 'text'; text: string }
@@ -109,7 +109,7 @@ async function fetchOpenRouter(payload: OpenRouterPayload, apiKey: string) {
   return response;
 }
 
-export class OpenRouterProvider implements AIProvider {
+export class OpenRouterProvider implements IAIProvider {
   async sendMessage(params: SendMessageParams, config: ProviderConfig): Promise<AIResponse> {
     const { apiKey, model } = config;
 

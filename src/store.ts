@@ -26,6 +26,13 @@ export interface ContextUsage {
 
 export type ProviderType = 'openrouter' | 'opencode';
 
+export interface QueuedMessage {
+  id: string;
+  prompt: string;
+  images: string[];
+  fileContexts: FileContext[];
+}
+
 interface AppState {
   // Provider selection
   provider: ProviderType;
@@ -51,6 +58,17 @@ interface AppState {
   setContextUsage: (usage: ContextUsage | null) => void;
   contextLimit: number | null;
   setContextLimit: (limit: number | null) => void;
+
+  // Agent execution state
+  queuedMessages: QueuedMessage[];
+  enqueueMessage: (msg: QueuedMessage) => void;
+  dequeueMessage: () => QueuedMessage | undefined;
+  isLoading: boolean;
+  setIsLoading: (loading: boolean) => void;
+  continuationTurn: number;
+  setContinuationTurn: (turn: number) => void;
+  streamingMessage: { content: string; reasoning: string | null; activities?: ActivityItem[] } | null;
+  setStreamingMessage: (msg: { content: string; reasoning: string | null; activities?: ActivityItem[] } | null) => void;
 
   // File contexts (OpenCode only)
   fileContexts: FileContext[];
@@ -81,11 +99,36 @@ export const useAppStore = create<AppState>()(
       // Chat
       messages: [],
       addMessage: (msg) => set((state) => ({ messages: [...state.messages, msg] })),
-      clearMessages: () => set({ messages: [], contextUsage: null }),
+      clearMessages: () => set({ 
+        messages: [], 
+        contextUsage: null,
+        queuedMessages: [],
+        isLoading: false,
+        continuationTurn: 0,
+        streamingMessage: null
+      }),
       contextUsage: null,
       setContextUsage: (contextUsage) => set({ contextUsage }),
       contextLimit: null,
       setContextLimit: (contextLimit) => set({ contextLimit }),
+
+      // Agent execution state
+      queuedMessages: [],
+      enqueueMessage: (msg) => set((state) => ({ queuedMessages: [...state.queuedMessages, msg] })),
+      dequeueMessage: () => {
+        let msg: QueuedMessage | undefined;
+        set((state) => {
+          msg = state.queuedMessages[0];
+          return { queuedMessages: state.queuedMessages.slice(1) };
+        });
+        return msg;
+      },
+      isLoading: false,
+      setIsLoading: (isLoading) => set({ isLoading }),
+      continuationTurn: 0,
+      setContinuationTurn: (continuationTurn) => set({ continuationTurn }),
+      streamingMessage: null,
+      setStreamingMessage: (streamingMessage) => set({ streamingMessage }),
 
       // File contexts
       fileContexts: [],

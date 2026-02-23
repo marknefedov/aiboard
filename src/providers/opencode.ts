@@ -1,7 +1,8 @@
-import { type Message, type ContextUsage } from '../store';
-import { SYSTEM_PROMPT } from '../prompt';
 import { extractThinking } from '../utils/aiParsing';
-import { formatFileContexts, parseOpenCodeTokens, type AIProvider, type AIResponse, type ActivityItem, type SendMessageParams, type ProviderConfig } from './types';
+import { type Message } from '../store';
+import { SYSTEM_PROMPT } from '../prompt';
+import { SSEClient } from '../infrastructure/SSEClient';
+import { formatFileContexts, parseOpenCodeTokens, type IAIProvider, type AIResponse, type ActivityItem, type SendMessageParams, type ProviderConfig } from './types';
 
 /**
  * OpenCode provider that connects to a locally-running `opencode serve` instance.
@@ -80,7 +81,7 @@ type OpenCodePart =
   | { type: 'text'; text: string }
   | { type: 'file'; mime: string; filename: string; url: string };
 
-export class OpenCodeProvider implements AIProvider {
+export class OpenCodeProvider implements IAIProvider {
   private sessionId: string | null = null;
 
   private getServerUrl(config: ProviderConfig): string {
@@ -220,293 +221,34 @@ export class OpenCodeProvider implements AIProvider {
     parts: OpenCodePart[],
     onUpdate: (chunk: { content: string; reasoning: string | null; activities?: ActivityItem[] }) => void,
   ): Promise<AIResponse> {
-    // Fully optimistic rendering: render ALL parts immediately.
-    // Track which partIDs belong to which messageIDs. When message.updated
-    // reveals a user role, retroactively remove those parts from render state.
-    const textParts = new Map<string, string>();
-    const reasoningParts = new Map<string, string>();
-    const activityParts = new Map<string, ActivityItem>();
+    return new Promise<AIResponse>((resolve, reject) => {
+      const sseClient = new SSEClient(sessionId, onUpdate, resolve, reject);
 
-    // Track partID → messageID so we can remove parts when we discover their message is from the user
-    const partToMessage = new Map<string, string>();
-    const knownUserMsgIds = new Set<string>();
-    // Track partID → part type so message.part.delta can route to the right map
-    const partTypes = new Map<string, string>();
+      sseClient.start(serverUrl);
 
-    let usage: ContextUsage | null = null;
-    let assistantMessageId: string | null = null;
-    let resolvePromise: (value: AIResponse) => void;
-    let rejectPromise: (reason: Error) => void;
+      fetch(`${serverUrl}/session/${sessionId}/prompt_async`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: { providerID, modelID },
+          parts,
+        }),
+      }).then(async (res) => {
+        if (!res.ok) {
+          sseClient.cleanup();
+          const err = await res.json().catch(() => ({}));
+          reject(new Error(`OpenCode error: ${err?.data?.message || err?.errors?.[0]?.message || res.status}`));
+        }
+      }).catch((err) => {
+        sseClient.cleanup();
+        reject(err);
+      });
 
-    const promise = new Promise<AIResponse>((resolve, reject) => {
-      resolvePromise = resolve;
-      rejectPromise = reject;
+      // Timeout
+      setTimeout(() => {
+        sseClient.handleError(new Error('OpenCode request timed out'));
+      }, 300_000);
     });
-
-    const abortController = new AbortController();
-    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-
-    const cleanup = () => {
-      abortController.abort();
-      if (reader) reader.cancel().catch(() => {});
-    };
-
-    const getFullContent = (): string => {
-      return Array.from(textParts.values()).join('\n\n');
-    };
-
-    const getFullReasoning = (): string => {
-      return Array.from(reasoningParts.values()).join('\n\n');
-    };
-
-    const buildUpdate = () => {
-      const content = getFullContent();
-      const reasoning = getFullReasoning();
-      const activities = Array.from(activityParts.values());
-      return { ...extractThinking(content, reasoning || null), activities };
-    };
-
-    const emitUpdate = () => onUpdate(buildUpdate());
-
-    /** Remove all rendered parts belonging to a specific messageID */
-    const purgePartsForMessage = (messageID: string) => {
-      let purged = false;
-      for (const [partID, msgID] of Array.from(partToMessage.entries())) {
-        if (msgID === messageID) {
-          if (textParts.delete(partID)) purged = true;
-          if (reasoningParts.delete(partID)) purged = true;
-          if (activityParts.delete(partID)) purged = true;
-          partTypes.delete(partID);
-          partToMessage.delete(partID);
-        }
-      }
-      if (purged) emitUpdate();
-    };
-
-    const handlePayload = (payload: any) => {
-      // Handle message role discovery and completion
-      if (payload.type === 'message.updated') {
-        const info = payload.properties?.info;
-        if (!info || info.sessionID !== sessionId) return;
-
-        if (info.role === 'assistant') {
-          assistantMessageId = info.id;
-          if (info.tokens) usage = parseOpenCodeTokens(info.tokens);
-          if (info.time?.completed) {
-            cleanup();
-            resolvePromise({ ...buildUpdate(), usage });
-          }
-        } else {
-          // User message — retroactively remove any parts we already rendered for it
-          knownUserMsgIds.add(info.id);
-          purgePartsForMessage(info.id);
-        }
-      }
-
-      // Handle message part updates — render immediately
-      if (payload.type === 'message.part.updated') {
-        const part = payload.properties?.part;
-        if (!part || part.sessionID !== sessionId) return;
-
-        const msgID: string = part.messageID;
-
-        // Skip parts from already-identified user messages
-        if (knownUserMsgIds.has(msgID)) return;
-
-        // Track which message this part belongs to (for retroactive purge)
-        partToMessage.set(part.id, msgID);
-
-        const partType = part.type as string;
-        partTypes.set(part.id, partType);
-        // v1 servers may include a delta on properties for incremental text
-        const propsDelta: string | undefined = payload.properties?.delta;
-        switch (partType) {
-          case 'text':
-            if (propsDelta) {
-              const prev = textParts.get(part.id) ?? '';
-              textParts.set(part.id, prev + propsDelta);
-            } else {
-              textParts.set(part.id, part.text ?? '');
-            }
-            emitUpdate();
-            break;
-          case 'reasoning':
-            if (propsDelta) {
-              const prev = reasoningParts.get(part.id) ?? '';
-              reasoningParts.set(part.id, prev + propsDelta);
-            } else {
-              reasoningParts.set(part.id, part.text ?? '');
-            }
-            emitUpdate();
-            break;
-          case 'tool': {
-            const state = part.state;
-            activityParts.set(part.id, {
-              type: 'tool', id: part.id,
-              name: part.tool ?? 'unknown', title: state?.title, status: state?.status ?? 'pending',
-            });
-            emitUpdate();
-            break;
-          }
-          case 'subtask':
-            activityParts.set(part.id, { type: 'subtask', id: part.id, agent: part.agent, description: part.description });
-            emitUpdate();
-            break;
-          case 'step-start':
-            activityParts.set(part.id, { type: 'step-start', id: part.id });
-            emitUpdate();
-            break;
-          case 'step-finish':
-            activityParts.set(part.id, { type: 'step-finish', id: part.id, reason: part.reason, cost: part.cost, tokens: part.tokens });
-            emitUpdate();
-            break;
-          case 'patch':
-            activityParts.set(part.id, { type: 'patch', id: part.id, files: part.files ?? [] });
-            emitUpdate();
-            break;
-          case 'retry':
-            activityParts.set(part.id, { type: 'retry', id: part.id, attempt: part.attempt, error: part.error });
-            emitUpdate();
-            break;
-          // snapshot, compaction, agent, file — not displayed
-          default:
-            break;
-        }
-      }
-
-      // Handle incremental text deltas — this is the actual streaming event
-      if (payload.type === 'message.part.delta') {
-        const props = payload.properties;
-        if (!props || props.sessionID !== sessionId) return;
-
-        const partID: string = props.partID;
-        const msgID: string = props.messageID;
-
-        // Skip deltas from already-identified user messages
-        if (knownUserMsgIds.has(msgID)) return;
-
-        // Track message association (may arrive before message.part.updated)
-        if (!partToMessage.has(partID)) {
-          partToMessage.set(partID, msgID);
-        }
-
-        const field: string = props.field ?? 'text';
-        const delta: string = props.delta ?? '';
-
-        // Route delta to the correct map based on known part type or field name
-        const knownType = partTypes.get(partID);
-        if (knownType === 'reasoning' || field === 'reasoning') {
-          partTypes.set(partID, 'reasoning');
-          const prev = reasoningParts.get(partID) ?? '';
-          reasoningParts.set(partID, prev + delta);
-        } else {
-          // Default to text (covers type === 'text' and unknown parts)
-          if (!partTypes.has(partID)) partTypes.set(partID, 'text');
-          const prev = textParts.get(partID) ?? '';
-          textParts.set(partID, prev + delta);
-        }
-        emitUpdate();
-      }
-
-      // Handle session idle (another signal that processing is done)
-      if (payload.type === 'session.idle') {
-        if (payload.properties?.sessionID === sessionId && assistantMessageId) {
-          cleanup();
-          resolvePromise({ ...buildUpdate(), usage });
-        }
-      }
-
-      // Handle errors
-      if (payload.type === 'session.error') {
-        if (payload.properties?.sessionID === sessionId) {
-          cleanup();
-          const errData = payload.properties?.error;
-          rejectPromise(new Error(errData?.data?.message || 'OpenCode session error'));
-        }
-      }
-    };
-
-    const handleError = (err?: Error) => {
-      cleanup();
-      const content = getFullContent();
-      if (content) {
-        resolvePromise!({ ...buildUpdate(), usage });
-      } else {
-        rejectPromise!(err || new Error('Lost connection to OpenCode server'));
-      }
-    };
-
-    // Start SSE event listener BEFORE sending the prompt using fetch to handle large payloads
-    const startSSE = async () => {
-      try {
-        const res = await fetch(`${serverUrl}/event`, { signal: abortController.signal });
-        if (!res.ok) throw new Error(`Failed to connect to SSE: ${res.status}`);
-        if (!res.body) throw new Error('No SSE body');
-
-        reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-
-          for (const line of lines) {
-            if (line.trim() === '') continue;
-            if (line.startsWith('data: ')) {
-              const dataStr = line.slice(6).trim();
-              if (!dataStr) continue;
-              try {
-                const parsed = JSON.parse(dataStr);
-                const payload = parsed.payload ?? parsed;
-                handlePayload(payload);
-              } catch {
-                // Ignore JSON parse errors from partial or malformed SSE chunks
-              }
-            }
-          }
-        }
-      } catch (err: any) {
-        if (err.name === 'AbortError') return;
-        handleError(err);
-      }
-    };
-
-    // We don't await startSSE() because it runs until the stream closes
-    startSSE();
-
-    // Now fire the async prompt
-    const res = await fetch(`${serverUrl}/session/${sessionId}/prompt_async`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: { providerID, modelID },
-        parts,
-      }),
-    });
-
-    if (!res.ok) {
-      cleanup();
-      const err = await res.json().catch(() => ({}));
-      throw new Error(`OpenCode error: ${err?.data?.message || err?.errors?.[0]?.message || res.status}`);
-    }
-
-    // Set a timeout fallback (5 minutes)
-    const timeout = setTimeout(() => {
-      cleanup();
-      const content = getFullContent();
-      if (content) {
-        resolvePromise!({ ...buildUpdate(), usage });
-      } else {
-        rejectPromise!(new Error('OpenCode request timed out'));
-      }
-    }, 300_000);
-
-    return promise.finally(() => clearTimeout(timeout));
   }
 
   async retryMessage(history: Message[], malformedResponse: string, errorDetail: string, config: ProviderConfig): Promise<AIResponse> {
