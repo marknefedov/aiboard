@@ -4,11 +4,7 @@ An AI-powered infinite canvas and whiteboard tool built with React, Excalidraw, 
 
 ## Demo
 
-<!-- INSERT DEMO VIDEO HERE -->
-<div align="center">
-  <!-- <video src="path-to-your-video.mp4" width="100%" controls autoplay loop muted></video> -->
-  <p><em>Video demonstration goes here.</em></p>
-</div>
+[![Youtube Video](https://github.com/user-attachments/assets/d179e835-b72b-4982-8896-37e718cf8f95)](https://www.youtube.com/watch?v=ArqY2Ss3dtg)
 
 ## Features
 
