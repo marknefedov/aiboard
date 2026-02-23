@@ -273,6 +273,17 @@ export function useArchitect(
       ? `${strippedContent || defaultMsg}\n\n${canvasWarning}`
       : (strippedContent || defaultMsg);
 
+    let taskStatus: 'continuing' | 'completed' | 'validating' | undefined;
+    if (ctx.type === 'validation') {
+      taskStatus = 'completed';
+    } else if (shouldContinue) {
+      taskStatus = 'continuing';
+    } else if (ctx.type === 'continuation' && !shouldContinue) {
+      taskStatus = 'completed'; // Finished during a continuation step without validation (if no canvas update)
+    } else if (ctx.type === 'initial' && !shouldContinue) {
+      taskStatus = 'completed'; // Single-shot completion
+    }
+
     addMessage({
       role: 'assistant',
       content: displayContent,
@@ -281,6 +292,8 @@ export function useArchitect(
         rawContent: responseText,
         isContinuation: ctx.type !== 'validation' && (ctx.type !== 'initial' || shouldContinue),
         continuationStep: ctx.type === 'validation' ? undefined : ctx.stepCount,
+        continuationTotal: taskStatus === 'completed' ? ctx.stepCount : undefined,
+        taskStatus,
         activities,
       },
     });

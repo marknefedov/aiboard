@@ -290,58 +290,49 @@ export function MessageBubble({ msg }: { msg: Message }): React.ReactElement {
 
 export function ContinuationGroup({ steps }: { steps: { msg: Message; index: number }[] }): React.ReactElement {
   const finalStep = steps[steps.length - 1];
-  const intermediateSteps = steps.slice(0, -1);
+  const isCompleted = finalStep.msg.metadata?.taskStatus === 'completed' || finalStep.msg.metadata?.taskStatus === 'validating';
 
   return (
-    <div className="space-y-2">
-      {/* Final step message - always visible */}
-      <div className="p-3 rounded-lg text-sm leading-relaxed bg-brand/10 border border-brand/20 mr-8 text-gray-200">
-        <div className="flex items-center justify-between mb-2">
-          <div className="text-xs font-semibold text-brand">Architect</div>
-          <div className="flex items-center gap-1.5 text-[11px] text-gray-500">
-            <Layers className="w-3 h-3" />
-            <span>Built in {steps.length} {steps.length === 1 ? 'step' : 'steps'}</span>
-          </div>
-        </div>
-
-        {/* Collapsed intermediate steps */}
-        {intermediateSteps.length > 0 && (
-          <details className="mb-3">
-            <summary className="flex items-center gap-2 cursor-pointer text-xs font-medium text-gray-500 hover:text-gray-300 transition-colors select-none">
-              <Layers className="w-3.5 h-3.5" />
-              <span>View {intermediateSteps.length} intermediate {intermediateSteps.length === 1 ? 'step' : 'steps'}</span>
-            </summary>
-            <div className="mt-2 space-y-2">
-              {intermediateSteps.map((step, si) => (
-                <div key={si} className="p-2.5 bg-bg-panel/60 border border-border-dark rounded-md">
-                  <div className="text-[11px] font-medium text-gray-500 mb-1.5">Step {step.msg.metadata?.continuationStep}</div>
-                  {step.msg.reasoning && (
-                    <details className="mb-2">
-                      <summary className="flex items-center gap-1.5 cursor-pointer text-[11px] text-gray-500 hover:text-gray-300 transition-colors select-none">
-                        <BrainCircuit className="w-3 h-3" />
-                        <span>Thought process</span>
-                      </summary>
-                      <div className="mt-1.5 p-2 bg-bg-dark/50 border border-border-dark rounded text-[11px] text-gray-500 font-mono italic whitespace-pre-wrap leading-relaxed">
-                        {step.msg.reasoning}
-                      </div>
-                    </details>
-                  )}
-                  <div className="whitespace-pre-wrap font-mono text-[12px] text-gray-400">{step.msg.content}</div>
+    <div className="space-y-4">
+      {steps.map((step, si) => {
+        const isLast = si === steps.length - 1;
+        const stepStatus = step.msg.metadata?.taskStatus;
+        
+        return (
+          <div key={si} className="p-3 rounded-lg text-sm leading-relaxed bg-brand/10 border border-brand/20 mr-8 text-gray-200">
+            <div className="flex items-center justify-between mb-3 border-b border-brand/20 pb-2">
+              <div className="flex items-center gap-2">
+                <div className="text-xs font-semibold text-brand">Architect</div>
+                <div className="text-[10px] uppercase font-bold tracking-wider text-brand/70 bg-brand/10 px-1.5 py-0.5 rounded">
+                  {step.msg.metadata?.continuationStep ? `Step ${step.msg.metadata.continuationStep}` : 'Validation'}
                 </div>
-              ))}
+              </div>
+              
+              {isLast && stepStatus === 'continuing' && (
+                <div className="flex items-center gap-1.5 text-[11px] text-brand/80 animate-pulse bg-brand/10 px-2 py-0.5 rounded-full">
+                  <RefreshCw className="w-3 h-3 animate-spin" />
+                  <span>Continuing...</span>
+                </div>
+              )}
+              {isLast && isCompleted && (
+                <div className="flex items-center gap-1.5 text-[11px] text-emerald-400 font-medium bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+                  <Check className="w-3 h-3" />
+                  <span>Task Completed</span>
+                </div>
+              )}
             </div>
-          </details>
-        )}
 
-        {/* Final step activity + reasoning */}
-        {finalStep.msg.metadata?.activities && finalStep.msg.metadata.activities.length > 0 && (
-          <CompletedActivityFeed activities={finalStep.msg.metadata.activities} />
-        )}
-        {finalStep.msg.reasoning && <ThoughtProcess reasoning={finalStep.msg.reasoning} />}
+            {/* Activity + Reasoning */}
+            {step.msg.metadata?.activities && step.msg.metadata.activities.length > 0 && (
+              <CompletedActivityFeed activities={step.msg.metadata.activities} />
+            )}
+            {step.msg.reasoning && <ThoughtProcess reasoning={step.msg.reasoning} />}
 
-        {/* Final step content */}
-        <div className="whitespace-pre-wrap font-mono text-[13px]">{finalStep.msg.content}</div>
-      </div>
+            {/* Content */}
+            <div className="whitespace-pre-wrap font-mono text-[13px]">{step.msg.content}</div>
+          </div>
+        );
+      })}
     </div>
   );
 }

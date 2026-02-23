@@ -71,5 +71,6 @@ export function extractCanvasUpdate(markdown: string): CanvasUpdateResult | null
 }
 
 export function cleanAssistantResponse(text: string): string {
-  return text.replace(/```json\s+canvas_update\s*[\s\S]*?(```|$)/g, '').trim();
+  const cleaned = text.replace(/```json\s+canvas_update\s*[\s\S]*?(```|$)/g, '\n\n> 🎨 **Canvas Updated**\n\n');
+  return cleaned.replace(/\n{3,}/g, '\n\n').trim();
 }

@@ -12,6 +12,8 @@ export interface Message {
     userImages?: string[];  // User-attached images (base64 data URLs)
     isContinuation?: boolean; // True for intermediate turns in a multi-step canvas update
     continuationStep?: number; // Which step number (1-indexed) in a multi-step sequence
+    continuationTotal?: number; // Total steps completed when task finished
+    taskStatus?: 'continuing' | 'completed' | 'validating'; // Status of the multi-step task at this message
     activities?: ActivityItem[];
   };
 }
