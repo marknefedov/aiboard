@@ -3,7 +3,15 @@ import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types';
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
 import { blobToBase64 } from '../ai';
 
-export async function getCanvasSnapshot(api: ExcalidrawImperativeAPI) {
+export interface CanvasSnapshot {
+  elements: readonly ExcalidrawElement[];
+  imageBlob: Blob | null;
+  imageBase64: string | null;
+  canvasJson: string;
+  viewportContext: string;
+}
+
+export async function getCanvasSnapshot(api: ExcalidrawImperativeAPI): Promise<CanvasSnapshot> {
   const elements = api.getSceneElements();
   const appState = api.getAppState();
   let imageBlob: Blob | null = null;
@@ -25,7 +33,11 @@ export async function getCanvasSnapshot(api: ExcalidrawImperativeAPI) {
       imageBlob = await exportToBlob({
         elements: validElements,
         mimeType: "image/jpeg",
-        appState,
+        appState: {
+          viewBackgroundColor: appState.viewBackgroundColor,
+          exportBackground: true,
+          exportWithDarkMode: appState.theme === 'dark',
+        },
         quality: 0.8,
         files: api.getFiles()
       });
@@ -52,7 +64,7 @@ export async function getCanvasSnapshot(api: ExcalidrawImperativeAPI) {
         // Skip default states to save tokens
         if (key === 'angle' && e.angle === 0) continue;
         if (key === 'opacity' && e.opacity === 100) continue;
-        if ((key === 'boundElements' || key === 'groupIds') && e[key].length === 0) continue;
+        if ((key === 'boundElements' || key === 'groupIds') && (!e[key] || e[key].length === 0)) continue;
         if (key === 'width' && e.type !== 'arrow' && e.type !== 'line' && e.width === 0) continue;
         if (key === 'height' && e.type !== 'arrow' && e.type !== 'line' && e.height === 0) continue;
 
