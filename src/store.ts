@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { FileContext } from './providers/types';
+import type { FileContext, ActivityItem } from './providers/types';
 
 export interface Message {
   role: 'user' | 'assistant';
@@ -12,7 +12,7 @@ export interface Message {
     userImages?: string[];  // User-attached images (base64 data URLs)
     isContinuation?: boolean; // True for intermediate turns in a multi-step canvas update
     continuationStep?: number; // Which step number (1-indexed) in a multi-step sequence
-    tools?: { id: string; name: string; title?: string; status: string }[];
+    activities?: ActivityItem[];
   };
 }
 

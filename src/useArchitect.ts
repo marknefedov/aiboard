@@ -5,7 +5,7 @@ import { extractCanvasUpdate, cleanAssistantResponse } from './utils/aiParsing';
 import { getCanvasSnapshot, applyCanvasUpdate } from './utils/excalidrawHelpers';
 import { OpenRouterProvider } from './providers/openrouter';
 import { OpenCodeProvider } from './providers/opencode';
-import type { AIProvider, ProviderConfig, FileContext } from './providers/types';
+import type { AIProvider, ProviderConfig, FileContext, ActivityItem } from './providers/types';
 import { useChatInput } from './hooks/useChatInput';
 
 const MAX_RETRY_ATTEMPTS = 2;
@@ -130,7 +130,7 @@ interface UseArchitectReturn {
   prompt: string;
   setPrompt: (value: string) => void;
   isLoading: boolean;
-  streamingMessage: { content: string; reasoning: string | null; tools?: import('./providers/types').ToolCall[] } | null;
+  streamingMessage: { content: string; reasoning: string | null; activities?: ActivityItem[] } | null;
   queuedMessages: QueuedMessage[];
   messages: ReturnType<typeof useAppStore.getState>['messages'];
   handleSubmit: (e?: React.FormEvent) => Promise<void>;
@@ -152,7 +152,7 @@ export function useArchitect(
   setShowSettings: (show: boolean) => void
 ): UseArchitectReturn {
   const [isLoading, setIsLoading] = useState(false);
-  const [streamingMessage, setStreamingMessage] = useState<{ content: string; reasoning: string | null; tools?: import('./providers/types').ToolCall[] } | null>(null);
+  const [streamingMessage, setStreamingMessage] = useState<{ content: string; reasoning: string | null; activities?: ActivityItem[] } | null>(null);
   const [continuationTurn, setContinuationTurn] = useState(0);
 
   const processingRef = useRef(false);
@@ -237,8 +237,8 @@ export function useArchitect(
       },
     });
 
-    setStreamingMessage({ content: "", reasoning: null, tools: [] });
-    const { content: responseText, reasoning, usage, tools } = await provider.sendMessage({
+    setStreamingMessage({ content: "", reasoning: null, activities: [] });
+    const { content: responseText, reasoning, usage, activities } = await provider.sendMessage({
       prompt: ctx.prompt,
       imageBase64,
       canvasJson,
@@ -252,6 +252,7 @@ export function useArchitect(
       fileContexts: ctx.type === 'initial' && ctx.fileContexts.length > 0 ? ctx.fileContexts : undefined,
     }, providerConfig);
     setStreamingMessage(null);
+    setIsLoading(true); // Show loading indicator during canvas application
 
     if (usage) {
       setContextUsage(usage);
@@ -280,7 +281,7 @@ export function useArchitect(
         rawContent: responseText,
         isContinuation: ctx.type !== 'validation' && (ctx.type !== 'initial' || shouldContinue),
         continuationStep: ctx.type === 'validation' ? undefined : ctx.stepCount,
-        tools,
+        activities,
       },
     });
 

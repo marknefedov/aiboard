@@ -107,9 +107,14 @@ export default function App(): React.ReactElement {
             return <ContinuationGroup key={`cg-${di}`} steps={item.steps} />;
           })}
           {isLoading && !streamingMessage && (
-            <div className="flex items-center gap-2 text-gray-400 text-sm p-3 bg-brand/5 border border-brand/20 mr-8 rounded-lg w-fit shadow-sm shadow-brand/5">
+            <div className="flex items-center gap-2 text-gray-400 text-sm p-3 bg-brand/5 border border-brand/20 mr-8 rounded-lg w-fit shadow-sm shadow-brand/5 animate-border-glow">
               <Activity className="w-4 h-4 animate-pulse text-brand" />
               <span className="font-mono text-[13px]">{continuationTurn > 1 ? `Preparing step ${continuationTurn}...` : 'Analyzing workspace...'}</span>
+              <span className="inline-flex gap-[3px] ml-1">
+                <span className="w-1 h-1 rounded-full bg-brand/70 animate-dot-bounce" />
+                <span className="w-1 h-1 rounded-full bg-brand/70 animate-dot-bounce-d1" />
+                <span className="w-1 h-1 rounded-full bg-brand/70 animate-dot-bounce-d2" />
+              </span>
             </div>
           )}
           {streamingMessage && (

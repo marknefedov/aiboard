@@ -1,17 +1,18 @@
 import type { Message, ContextUsage } from '../store';
 
-export interface ToolCall {
-  id: string;
-  name: string;
-  title?: string;
-  status: 'pending' | 'running' | 'completed' | 'error';
-}
+export type ActivityItem =
+  | { type: 'tool'; id: string; name: string; title?: string; status: 'pending' | 'running' | 'completed' | 'error' }
+  | { type: 'subtask'; id: string; agent?: string; description?: string }
+  | { type: 'step-start'; id: string }
+  | { type: 'step-finish'; id: string; reason?: string; cost?: number; tokens?: { input?: number; output?: number } }
+  | { type: 'patch'; id: string; files: string[] }
+  | { type: 'retry'; id: string; attempt?: number; error?: string };
 
 export interface AIResponse {
   content: string;
   reasoning: string | null;
   usage: ContextUsage | null;
-  tools?: ToolCall[];
+  activities?: ActivityItem[];
 }
 
 export interface FileContext {
@@ -44,7 +45,7 @@ export interface SendMessageParams {
   canvasJson: string;
   viewportContext: string;
   history: Message[];
-  onUpdate?: (chunk: { content: string; reasoning: string | null; tools?: ToolCall[] }) => void;
+  onUpdate?: (chunk: { content: string; reasoning: string | null; activities?: ActivityItem[] }) => void;
   userImages?: string[];
   fileContexts?: FileContext[];
 }

@@ -1,7 +1,7 @@
 import { type Message, type ContextUsage } from '../store';
 import { SYSTEM_PROMPT } from '../prompt';
 import { extractThinking } from '../utils/aiParsing';
-import { formatFileContexts, parseOpenCodeTokens, type AIProvider, type AIResponse, type SendMessageParams, type ProviderConfig } from './types';
+import { formatFileContexts, parseOpenCodeTokens, type AIProvider, type AIResponse, type ActivityItem, type SendMessageParams, type ProviderConfig } from './types';
 
 /**
  * OpenCode provider that connects to a locally-running `opencode serve` instance.
@@ -218,17 +218,20 @@ export class OpenCodeProvider implements AIProvider {
     providerID: string,
     modelID: string,
     parts: OpenCodePart[],
-    onUpdate: (chunk: { content: string; reasoning: string | null; tools?: import('./types').ToolCall[] }) => void,
+    onUpdate: (chunk: { content: string; reasoning: string | null; activities?: ActivityItem[] }) => void,
   ): Promise<AIResponse> {
+    // Fully optimistic rendering: render ALL parts immediately.
+    // Track which partIDs belong to which messageIDs. When message.updated
+    // reveals a user role, retroactively remove those parts from render state.
     const textParts = new Map<string, string>();
     const reasoningParts = new Map<string, string>();
-    const toolParts = new Map<string, { tool: string; title?: string; status: string }>();
-    const messageRoles = new Map<string, string>(); // messageID -> role
-    
-    // Store parts temporarily until we know their message's role
-    const pendingTextParts = new Map<string, { id: string; messageID: string; text: string }>();
-    const pendingReasoningParts = new Map<string, { id: string; messageID: string; text: string }>();
-    const pendingToolParts = new Map<string, { id: string; messageID: string; tool: string; title?: string; status: string }>();
+    const activityParts = new Map<string, ActivityItem>();
+
+    // Track partID → messageID so we can remove parts when we discover their message is from the user
+    const partToMessage = new Map<string, string>();
+    const knownUserMsgIds = new Set<string>();
+    // Track partID → part type so message.part.delta can route to the right map
+    const partTypes = new Map<string, string>();
 
     let usage: ContextUsage | null = null;
     let assistantMessageId: string | null = null;
@@ -248,19 +251,8 @@ export class OpenCodeProvider implements AIProvider {
       if (reader) reader.cancel().catch(() => {});
     };
 
-    /** Combine all text parts in insertion order, with tool status interleaved. */
     const getFullContent = (): string => {
-      const texts = Array.from(textParts.values());
-      // Append a summary line for any actively running tools
-      const activeTools = Array.from(toolParts.values())
-        .filter(t => t.status === 'pending' || t.status === 'running');
-      if (activeTools.length > 0) {
-        const toolLines = activeTools
-          .map(t => `*Running: ${t.title || t.tool}...*`)
-          .join('\n');
-        texts.push(toolLines);
-      }
-      return texts.join('\n\n');
+      return Array.from(textParts.values()).join('\n\n');
     };
 
     const getFullReasoning = (): string => {
@@ -270,119 +262,156 @@ export class OpenCodeProvider implements AIProvider {
     const buildUpdate = () => {
       const content = getFullContent();
       const reasoning = getFullReasoning();
-      const tools = Array.from(toolParts.entries()).map(([id, p]) => ({ id, name: p.tool, title: p.title, status: p.status as import('./types').ToolCall['status'] }));
-      return { ...extractThinking(content, reasoning || null), tools };
+      const activities = Array.from(activityParts.values());
+      return { ...extractThinking(content, reasoning || null), activities };
     };
 
-    const processPart = (partID: string, messageID: string, type: 'text' | 'reasoning' | 'tool', data: any) => {
-      const role = messageRoles.get(messageID);
-      if (role === 'assistant') {
-        let updated = false;
-        if (type === 'text') {
-          textParts.set(partID, data.text || '');
-          updated = true;
-        } else if (type === 'reasoning') {
-          reasoningParts.set(partID, data.text || '');
-          updated = true;
-        } else if (type === 'tool') {
-          toolParts.set(partID, data);
-          
-          updated = true;
-        }
-        if (updated) onUpdate(buildUpdate());
-      } else if (!role) {
-        // Buffer until we know the role
-        if (type === 'text') pendingTextParts.set(partID, { id: partID, messageID, text: data.text || '' });
-        else if (type === 'reasoning') pendingReasoningParts.set(partID, { id: partID, messageID, text: data.text || '' });
-        else if (type === 'tool') pendingToolParts.set(partID, { id: partID, messageID, ...data });
-      }
-    };
+    const emitUpdate = () => onUpdate(buildUpdate());
 
-    const flushPendingParts = (messageID: string) => {
-      const role = messageRoles.get(messageID);
-      if (role === 'assistant') {
-        let updated = false;
-        for (const [partID, p] of Array.from(pendingTextParts.entries())) {
-          if (p.messageID === messageID) {
-            textParts.set(partID, p.text);
-            pendingTextParts.delete(partID);
-            updated = true;
-          }
-        }
-        for (const [partID, p] of Array.from(pendingReasoningParts.entries())) {
-          if (p.messageID === messageID) {
-            reasoningParts.set(partID, p.text);
-            pendingReasoningParts.delete(partID);
-            updated = true;
-          }
-        }
-        for (const [partID, p] of Array.from(pendingToolParts.entries())) {
-          if (p.messageID === messageID) {
-            toolParts.set(partID, p);
-            
-            pendingToolParts.delete(partID);
-            updated = true;
-          }
-        }
-        if (updated) onUpdate(buildUpdate());
-      } else {
-        // Discard pending parts for non-assistant messages
-        for (const [partID, p] of Array.from(pendingTextParts.entries())) {
-          if (p.messageID === messageID) pendingTextParts.delete(partID);
-        }
-        for (const [partID, p] of Array.from(pendingReasoningParts.entries())) {
-          if (p.messageID === messageID) pendingReasoningParts.delete(partID);
-        }
-        for (const [partID, p] of Array.from(pendingToolParts.entries())) {
-          if (p.messageID === messageID) pendingToolParts.delete(partID);
+    /** Remove all rendered parts belonging to a specific messageID */
+    const purgePartsForMessage = (messageID: string) => {
+      let purged = false;
+      for (const [partID, msgID] of Array.from(partToMessage.entries())) {
+        if (msgID === messageID) {
+          if (textParts.delete(partID)) purged = true;
+          if (reasoningParts.delete(partID)) purged = true;
+          if (activityParts.delete(partID)) purged = true;
+          partTypes.delete(partID);
+          partToMessage.delete(partID);
         }
       }
+      if (purged) emitUpdate();
     };
 
     const handlePayload = (payload: any) => {
-      // Handle message completion and role discovery
+      // Handle message role discovery and completion
       if (payload.type === 'message.updated') {
         const info = payload.properties?.info;
         if (!info || info.sessionID !== sessionId) return;
-        
-        if (!messageRoles.has(info.id)) {
-          messageRoles.set(info.id, info.role);
-          flushPendingParts(info.id);
-        }
-        
+
         if (info.role === 'assistant') {
           assistantMessageId = info.id;
           if (info.tokens) usage = parseOpenCodeTokens(info.tokens);
           if (info.time?.completed) {
             cleanup();
-            toolParts.clear();
             resolvePromise({ ...buildUpdate(), usage });
           }
+        } else {
+          // User message — retroactively remove any parts we already rendered for it
+          knownUserMsgIds.add(info.id);
+          purgePartsForMessage(info.id);
         }
       }
 
-      // Handle message part updates (streaming text/reasoning/tool)
+      // Handle message part updates — render immediately
       if (payload.type === 'message.part.updated') {
         const part = payload.properties?.part;
         if (!part || part.sessionID !== sessionId) return;
 
-        if (part.type === 'text') {
-          processPart(part.id, part.messageID, 'text', { text: part.text });
-        } else if (part.type === 'reasoning') {
-          processPart(part.id, part.messageID, 'reasoning', { text: part.text });
-        } else if (part.type === 'tool') {
-          const state = part.state;
-          const status: string = state?.status || 'pending';
-          const title: string | undefined = state?.title;
-          processPart(part.id, part.messageID, 'tool', { tool: part.tool, title, status });
+        const msgID: string = part.messageID;
+
+        // Skip parts from already-identified user messages
+        if (knownUserMsgIds.has(msgID)) return;
+
+        // Track which message this part belongs to (for retroactive purge)
+        partToMessage.set(part.id, msgID);
+
+        const partType = part.type as string;
+        partTypes.set(part.id, partType);
+        // v1 servers may include a delta on properties for incremental text
+        const propsDelta: string | undefined = payload.properties?.delta;
+        switch (partType) {
+          case 'text':
+            if (propsDelta) {
+              const prev = textParts.get(part.id) ?? '';
+              textParts.set(part.id, prev + propsDelta);
+            } else {
+              textParts.set(part.id, part.text ?? '');
+            }
+            emitUpdate();
+            break;
+          case 'reasoning':
+            if (propsDelta) {
+              const prev = reasoningParts.get(part.id) ?? '';
+              reasoningParts.set(part.id, prev + propsDelta);
+            } else {
+              reasoningParts.set(part.id, part.text ?? '');
+            }
+            emitUpdate();
+            break;
+          case 'tool': {
+            const state = part.state;
+            activityParts.set(part.id, {
+              type: 'tool', id: part.id,
+              name: part.tool ?? 'unknown', title: state?.title, status: state?.status ?? 'pending',
+            });
+            emitUpdate();
+            break;
+          }
+          case 'subtask':
+            activityParts.set(part.id, { type: 'subtask', id: part.id, agent: part.agent, description: part.description });
+            emitUpdate();
+            break;
+          case 'step-start':
+            activityParts.set(part.id, { type: 'step-start', id: part.id });
+            emitUpdate();
+            break;
+          case 'step-finish':
+            activityParts.set(part.id, { type: 'step-finish', id: part.id, reason: part.reason, cost: part.cost, tokens: part.tokens });
+            emitUpdate();
+            break;
+          case 'patch':
+            activityParts.set(part.id, { type: 'patch', id: part.id, files: part.files ?? [] });
+            emitUpdate();
+            break;
+          case 'retry':
+            activityParts.set(part.id, { type: 'retry', id: part.id, attempt: part.attempt, error: part.error });
+            emitUpdate();
+            break;
+          // snapshot, compaction, agent, file — not displayed
+          default:
+            break;
         }
+      }
+
+      // Handle incremental text deltas — this is the actual streaming event
+      if (payload.type === 'message.part.delta') {
+        const props = payload.properties;
+        if (!props || props.sessionID !== sessionId) return;
+
+        const partID: string = props.partID;
+        const msgID: string = props.messageID;
+
+        // Skip deltas from already-identified user messages
+        if (knownUserMsgIds.has(msgID)) return;
+
+        // Track message association (may arrive before message.part.updated)
+        if (!partToMessage.has(partID)) {
+          partToMessage.set(partID, msgID);
+        }
+
+        const field: string = props.field ?? 'text';
+        const delta: string = props.delta ?? '';
+
+        // Route delta to the correct map based on known part type or field name
+        const knownType = partTypes.get(partID);
+        if (knownType === 'reasoning' || field === 'reasoning') {
+          partTypes.set(partID, 'reasoning');
+          const prev = reasoningParts.get(partID) ?? '';
+          reasoningParts.set(partID, prev + delta);
+        } else {
+          // Default to text (covers type === 'text' and unknown parts)
+          if (!partTypes.has(partID)) partTypes.set(partID, 'text');
+          const prev = textParts.get(partID) ?? '';
+          textParts.set(partID, prev + delta);
+        }
+        emitUpdate();
       }
 
       // Handle session idle (another signal that processing is done)
       if (payload.type === 'session.idle') {
         if (payload.properties?.sessionID === sessionId && assistantMessageId) {
           cleanup();
-          toolParts.clear();
           resolvePromise({ ...buildUpdate(), usage });
         }
       }
@@ -400,9 +429,7 @@ export class OpenCodeProvider implements AIProvider {
     const handleError = (err?: Error) => {
       cleanup();
       const content = getFullContent();
-      // If we already have content, resolve with what we have
       if (content) {
-        toolParts.clear();
         resolvePromise!({ ...buildUpdate(), usage });
       } else {
         rejectPromise!(err || new Error('Lost connection to OpenCode server'));
@@ -473,7 +500,6 @@ export class OpenCodeProvider implements AIProvider {
       cleanup();
       const content = getFullContent();
       if (content) {
-        toolParts.clear();
         resolvePromise!({ ...buildUpdate(), usage });
       } else {
         rejectPromise!(new Error('OpenCode request timed out'));
