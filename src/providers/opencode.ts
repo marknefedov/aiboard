@@ -151,19 +151,20 @@ export class OpenCodeProvider implements AIProvider {
     if (params.imageBase64) {
       parts.push({
         type: 'file',
-        mime: 'image/png',
-        filename: 'canvas-screenshot.png',
+        mime: params.imageBase64.split(';')[0].split(':')[1] || 'image/jpeg',
+        filename: 'canvas-screenshot.jpg',
         url: params.imageBase64,
       });
     }
 
     // Add user-attached images
     if (params.userImages?.length) {
-      for (const img of params.userImages) {
+      for (let i = 0; i < params.userImages.length; i++) {
+        const img = params.userImages[i];
         parts.push({
           type: 'file',
-          mime: 'image/png',
-          filename: 'user-image.png',
+          mime: img.split(';')[0].split(':')[1] || 'image/jpeg',
+          filename: `user-image-${i}.jpg`,
           url: img,
         });
       }
@@ -219,14 +220,16 @@ export class OpenCodeProvider implements AIProvider {
     parts: OpenCodePart[],
     onUpdate: (chunk: { content: string; reasoning: string | null }) => void,
   ): Promise<AIResponse> {
-    // Start SSE event listener BEFORE sending the prompt
-    const eventSource = new EventSource(`${serverUrl}/event`);
-
-    // Use Maps keyed by part ID to correctly accumulate content from multiple
-    // text/reasoning parts (e.g. text before and after tool calls).
     const textParts = new Map<string, string>();
     const reasoningParts = new Map<string, string>();
     const toolParts = new Map<string, { tool: string; title?: string; status: string }>();
+    const messageRoles = new Map<string, string>(); // messageID -> role
+    
+    // Store parts temporarily until we know their message's role
+    const pendingTextParts = new Map<string, { id: string; messageID: string; text: string }>();
+    const pendingReasoningParts = new Map<string, { id: string; messageID: string; text: string }>();
+    const pendingToolParts = new Map<string, { id: string; messageID: string; tool: string; title?: string; status: string }>();
+
     let usage: ContextUsage | null = null;
     let assistantMessageId: string | null = null;
     let resolvePromise: (value: AIResponse) => void;
@@ -237,8 +240,12 @@ export class OpenCodeProvider implements AIProvider {
       rejectPromise = reject;
     });
 
+    const abortController = new AbortController();
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
     const cleanup = () => {
-      eventSource.close();
+      abortController.abort();
+      if (reader) reader.cancel().catch(() => {});
     };
 
     /** Combine all text parts in insertion order, with tool status interleaved. */
@@ -266,80 +273,134 @@ export class OpenCodeProvider implements AIProvider {
       return extractThinking(content, reasoning || null);
     };
 
-    eventSource.onmessage = (event) => {
-      try {
-        const parsed = JSON.parse(event.data);
-        const payload = parsed.payload ?? parsed;
-
-        // Handle message part updates (streaming text/reasoning/tool)
-        if (payload.type === 'message.part.updated') {
-          const part = payload.properties?.part;
-          if (!part) return;
-
-          // Only process parts for our session
-          if (part.sessionID !== sessionId) return;
-
-          if (part.type === 'text') {
-            textParts.set(part.id, part.text || '');
-            onUpdate(buildUpdate());
-          } else if (part.type === 'reasoning') {
-            reasoningParts.set(part.id, part.text || '');
-            onUpdate(buildUpdate());
-          } else if (part.type === 'tool') {
-            const state = part.state;
-            const status: string = state?.status || 'pending';
-            const title: string | undefined = state?.title;
-            toolParts.set(part.id, { tool: part.tool, title, status });
-            // When a tool completes or errors, remove it from active display
-            if (status === 'completed' || status === 'error') {
-              toolParts.delete(part.id);
-            }
-            onUpdate(buildUpdate());
+    const processPart = (partID: string, messageID: string, type: 'text' | 'reasoning' | 'tool', data: any) => {
+      const role = messageRoles.get(messageID);
+      if (role === 'assistant') {
+        let updated = false;
+        if (type === 'text') {
+          textParts.set(partID, data.text || '');
+          updated = true;
+        } else if (type === 'reasoning') {
+          reasoningParts.set(partID, data.text || '');
+          updated = true;
+        } else if (type === 'tool') {
+          toolParts.set(partID, data);
+          if (data.status === 'completed' || data.status === 'error') {
+            toolParts.delete(partID);
           }
+          updated = true;
         }
-
-        // Handle message completion
-        if (payload.type === 'message.updated') {
-          const info = payload.properties?.info;
-          if (!info || info.sessionID !== sessionId || info.role !== 'assistant') return;
-          assistantMessageId = info.id;
-
-          if (info.tokens) {
-            usage = parseOpenCodeTokens(info.tokens);
-          }
-
-          // Check if the message is complete (has time.completed)
-          if (info.time?.completed) {
-            cleanup();
-            // Clear tool indicators for final content
-            toolParts.clear();
-            resolvePromise({ ...buildUpdate(), usage });
-          }
-        }
-
-        // Handle session idle (another signal that processing is done)
-        if (payload.type === 'session.idle') {
-          if (payload.properties?.sessionID === sessionId && assistantMessageId) {
-            cleanup();
-            toolParts.clear();
-            resolvePromise({ ...buildUpdate(), usage });
-          }
-        }
-
-        // Handle errors
-        if (payload.type === 'session.error') {
-          if (payload.properties?.sessionID === sessionId) {
-            cleanup();
-            const errData = payload.properties?.error;
-            rejectPromise(new Error(errData?.data?.message || 'OpenCode session error'));
-          }
-        }
-      } catch {
-        // Ignore JSON parse errors from SSE
+        if (updated) onUpdate(buildUpdate());
+      } else if (!role) {
+        // Buffer until we know the role
+        if (type === 'text') pendingTextParts.set(partID, { id: partID, messageID, text: data.text || '' });
+        else if (type === 'reasoning') pendingReasoningParts.set(partID, { id: partID, messageID, text: data.text || '' });
+        else if (type === 'tool') pendingToolParts.set(partID, { id: partID, messageID, ...data });
       }
     };
 
-    eventSource.onerror = () => {
+    const flushPendingParts = (messageID: string) => {
+      const role = messageRoles.get(messageID);
+      if (role === 'assistant') {
+        let updated = false;
+        for (const [partID, p] of Array.from(pendingTextParts.entries())) {
+          if (p.messageID === messageID) {
+            textParts.set(partID, p.text);
+            pendingTextParts.delete(partID);
+            updated = true;
+          }
+        }
+        for (const [partID, p] of Array.from(pendingReasoningParts.entries())) {
+          if (p.messageID === messageID) {
+            reasoningParts.set(partID, p.text);
+            pendingReasoningParts.delete(partID);
+            updated = true;
+          }
+        }
+        for (const [partID, p] of Array.from(pendingToolParts.entries())) {
+          if (p.messageID === messageID) {
+            toolParts.set(partID, p);
+            if (p.status === 'completed' || p.status === 'error') {
+              toolParts.delete(partID);
+            }
+            pendingToolParts.delete(partID);
+            updated = true;
+          }
+        }
+        if (updated) onUpdate(buildUpdate());
+      } else {
+        // Discard pending parts for non-assistant messages
+        for (const [partID, p] of Array.from(pendingTextParts.entries())) {
+          if (p.messageID === messageID) pendingTextParts.delete(partID);
+        }
+        for (const [partID, p] of Array.from(pendingReasoningParts.entries())) {
+          if (p.messageID === messageID) pendingReasoningParts.delete(partID);
+        }
+        for (const [partID, p] of Array.from(pendingToolParts.entries())) {
+          if (p.messageID === messageID) pendingToolParts.delete(partID);
+        }
+      }
+    };
+
+    const handlePayload = (payload: any) => {
+      // Handle message completion and role discovery
+      if (payload.type === 'message.updated') {
+        const info = payload.properties?.info;
+        if (!info || info.sessionID !== sessionId) return;
+        
+        if (!messageRoles.has(info.id)) {
+          messageRoles.set(info.id, info.role);
+          flushPendingParts(info.id);
+        }
+        
+        if (info.role === 'assistant') {
+          assistantMessageId = info.id;
+          if (info.tokens) usage = parseOpenCodeTokens(info.tokens);
+          if (info.time?.completed) {
+            cleanup();
+            toolParts.clear();
+            resolvePromise({ ...buildUpdate(), usage });
+          }
+        }
+      }
+
+      // Handle message part updates (streaming text/reasoning/tool)
+      if (payload.type === 'message.part.updated') {
+        const part = payload.properties?.part;
+        if (!part || part.sessionID !== sessionId) return;
+
+        if (part.type === 'text') {
+          processPart(part.id, part.messageID, 'text', { text: part.text });
+        } else if (part.type === 'reasoning') {
+          processPart(part.id, part.messageID, 'reasoning', { text: part.text });
+        } else if (part.type === 'tool') {
+          const state = part.state;
+          const status: string = state?.status || 'pending';
+          const title: string | undefined = state?.title;
+          processPart(part.id, part.messageID, 'tool', { tool: part.tool, title, status });
+        }
+      }
+
+      // Handle session idle (another signal that processing is done)
+      if (payload.type === 'session.idle') {
+        if (payload.properties?.sessionID === sessionId && assistantMessageId) {
+          cleanup();
+          toolParts.clear();
+          resolvePromise({ ...buildUpdate(), usage });
+        }
+      }
+
+      // Handle errors
+      if (payload.type === 'session.error') {
+        if (payload.properties?.sessionID === sessionId) {
+          cleanup();
+          const errData = payload.properties?.error;
+          rejectPromise(new Error(errData?.data?.message || 'OpenCode session error'));
+        }
+      }
+    };
+
+    const handleError = (err?: Error) => {
       cleanup();
       const content = getFullContent();
       // If we already have content, resolve with what we have
@@ -347,9 +408,52 @@ export class OpenCodeProvider implements AIProvider {
         toolParts.clear();
         resolvePromise!({ ...buildUpdate(), usage });
       } else {
-        rejectPromise!(new Error('Lost connection to OpenCode server'));
+        rejectPromise!(err || new Error('Lost connection to OpenCode server'));
       }
     };
+
+    // Start SSE event listener BEFORE sending the prompt using fetch to handle large payloads
+    const startSSE = async () => {
+      try {
+        const res = await fetch(`${serverUrl}/event`, { signal: abortController.signal });
+        if (!res.ok) throw new Error(`Failed to connect to SSE: ${res.status}`);
+        if (!res.body) throw new Error('No SSE body');
+
+        reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            if (line.trim() === '') continue;
+            if (line.startsWith('data: ')) {
+              const dataStr = line.slice(6).trim();
+              if (!dataStr) continue;
+              try {
+                const parsed = JSON.parse(dataStr);
+                const payload = parsed.payload ?? parsed;
+                handlePayload(payload);
+              } catch {
+                // Ignore JSON parse errors from partial or malformed SSE chunks
+              }
+            }
+          }
+        }
+      } catch (err: any) {
+        if (err.name === 'AbortError') return;
+        handleError(err);
+      }
+    };
+
+    // We don't await startSSE() because it runs until the stream closes
+    startSSE();
 
     // Now fire the async prompt
     const res = await fetch(`${serverUrl}/session/${sessionId}/prompt_async`, {
@@ -382,8 +486,11 @@ export class OpenCodeProvider implements AIProvider {
     return promise.finally(() => clearTimeout(timeout));
   }
 
-  async retryMessage(history: Message[], errorDetail: string, config: ProviderConfig): Promise<AIResponse> {
-    const retryPrompt = `Your previous canvas_update JSON was malformed and could not be applied. Error: ${errorDetail}\n\nPlease re-output ONLY the corrected \`\`\`json canvas_update\`\`\` block. Do not repeat your explanation — just the fixed JSON.`;
+  async retryMessage(history: Message[], malformedResponse: string, errorDetail: string, config: ProviderConfig): Promise<AIResponse> {
+    const retryPrompt = `Your previous canvas_update JSON was malformed:
+${malformedResponse}
+
+Error. Error: ${errorDetail}\n\nPlease re-output ONLY the corrected \`\`\`json canvas_update\`\`\` block. Do not repeat your explanation — just the fixed JSON.`;
 
     return this.sendMessage({
       prompt: retryPrompt,
