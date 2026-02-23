@@ -158,19 +158,22 @@ export function applyCanvasUpdate(
   api: ExcalidrawImperativeAPI
 ): { applied: boolean; error?: string } {
   try {
-    const existingElements = api.getSceneElements();
+    let existingElements = api.getSceneElements();
 
-    if (aiElements.length === 1 && aiElements[0].type === 'clear_canvas') {
-      // Clear canvas request
-      api.updateScene({ 
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        elements: existingElements.map(el => ({ ...el, isDeleted: true }) as any) 
-      });
-      return { applied: true };
+    const hasClearCanvas = aiElements.some(el => el.type === 'clear_canvas');
+    
+    if (hasClearCanvas) {
+      // Clear the canvas by keeping no existing elements
+      existingElements = [];
+      // Remove clear_canvas from the elements to process
+      aiElements = aiElements.filter(el => el.type !== 'clear_canvas');
     }
 
     if (aiElements.length === 0) {
-      return { applied: true }; // No changes
+      if (hasClearCanvas) {
+        api.updateScene({ elements: [] });
+      }
+      return { applied: true }; // No changes or just cleared
     }
 
     const existingMap = new Map<string, ExcalidrawElement>(
