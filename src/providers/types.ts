@@ -1,9 +1,17 @@
 import type { Message, ContextUsage } from '../store';
 
+export interface ToolCall {
+  id: string;
+  name: string;
+  title?: string;
+  status: 'pending' | 'running' | 'completed' | 'error';
+}
+
 export interface AIResponse {
   content: string;
   reasoning: string | null;
   usage: ContextUsage | null;
+  tools?: ToolCall[];
 }
 
 export interface FileContext {
@@ -36,7 +44,7 @@ export interface SendMessageParams {
   canvasJson: string;
   viewportContext: string;
   history: Message[];
-  onUpdate?: (chunk: { content: string; reasoning: string | null }) => void;
+  onUpdate?: (chunk: { content: string; reasoning: string | null; tools?: ToolCall[] }) => void;
   userImages?: string[];
   fileContexts?: FileContext[];
 }
@@ -51,6 +59,6 @@ export interface ProviderConfig {
 
 export interface AIProvider {
   sendMessage(params: SendMessageParams, config: ProviderConfig): Promise<AIResponse>;
-  retryMessage(history: Message[], errorDetail: string, config: ProviderConfig): Promise<AIResponse>;
+  retryMessage(history: Message[], malformedResponse: string, errorDetail: string, config: ProviderConfig): Promise<AIResponse>;
   getContextLimit(config: ProviderConfig): Promise<number | null>;
 }

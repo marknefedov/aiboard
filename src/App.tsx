@@ -2,11 +2,11 @@ import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { Excalidraw } from '@excalidraw/excalidraw';
 import '@excalidraw/excalidraw/index.css';
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
-import { Send, Settings as SettingsIcon, Loader2, Sparkles, MessageSquare, ImagePlus, X, Trash2, AtSign, FileCode } from 'lucide-react';
+import { Send, Settings as SettingsIcon, Sparkles, MessageSquare, ImagePlus, X, Trash2, AtSign, FileCode, Activity } from 'lucide-react';
 import { SettingsModal } from './SettingsModal';
 import { useArchitect } from './useArchitect';
 import { groupMessages } from './utils/messageGrouping';
-import { MessageBubble, ContinuationGroup, StreamingMessageBubble } from './components/MessageBubble';
+import { MessageBubble, ContinuationGroup, StreamingMessageBubble, QueuedMessageBubble } from './components/MessageBubble';
 import { ContextUsageBar } from './components/ContextUsageBar';
 import { FileExplorer } from './components/FileExplorer';
 import { useAppStore } from './store';
@@ -17,7 +17,7 @@ export default function App(): React.ReactElement {
   const [showFileExplorer, setShowFileExplorer] = useState(false);
 
   const {
-    prompt, setPrompt, isLoading, streamingMessage, messages, handleSubmit, apiKey, continuationTurn,
+    prompt, setPrompt, isLoading, streamingMessage, queuedMessages, messages, handleSubmit, apiKey, continuationTurn,
     pendingImages, handleImageSelect, removePendingImage,
     clearMessages, contextUsage, contextLimit, providerType,
   } = useArchitect(excalidrawAPI, setShowSettings);
@@ -107,14 +107,17 @@ export default function App(): React.ReactElement {
             return <ContinuationGroup key={`cg-${di}`} steps={item.steps} />;
           })}
           {isLoading && !streamingMessage && (
-            <div className="flex items-center gap-2 text-gray-500 text-sm p-3 bg-bg-panel mr-8 rounded-lg border border-border-dark w-fit">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>{continuationTurn > 1 ? `Preparing step ${continuationTurn}...` : 'Analyzing canvas...'}</span>
+            <div className="flex items-center gap-2 text-gray-400 text-sm p-3 bg-brand/5 border border-brand/20 mr-8 rounded-lg w-fit shadow-sm shadow-brand/5">
+              <Activity className="w-4 h-4 animate-pulse text-brand" />
+              <span className="font-mono text-[13px]">{continuationTurn > 1 ? `Preparing step ${continuationTurn}...` : 'Analyzing workspace...'}</span>
             </div>
           )}
           {streamingMessage && (
              <StreamingMessageBubble streamingMessage={streamingMessage} continuationTurn={continuationTurn} />
           )}
+          {queuedMessages.map((msg) => (
+             <QueuedMessageBubble key={msg.id} msg={msg} />
+          ))}
           <div ref={messagesEndRef} />
         </div>
 
@@ -194,7 +197,6 @@ export default function App(): React.ReactElement {
                 <button
                   type="button"
                   onClick={() => setShowFileExplorer(true)}
-                  disabled={isLoading}
                   className="p-1.5 text-gray-400 hover:text-brand hover:bg-brand/10 rounded-lg disabled:opacity-50 transition-colors cursor-pointer"
                   title="Reference project files (@)"
                 >
@@ -204,7 +206,6 @@ export default function App(): React.ReactElement {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={isLoading}
                 className="p-1.5 text-gray-400 hover:text-white hover:bg-border-dark rounded-lg disabled:opacity-50 transition-colors cursor-pointer"
                 title="Attach images"
               >
@@ -212,7 +213,7 @@ export default function App(): React.ReactElement {
               </button>
               <button
                 type="submit"
-                disabled={!prompt.trim() || isLoading}
+                disabled={!prompt.trim()}
                 className="p-1.5 bg-brand text-white rounded-lg hover:bg-brand-hover disabled:opacity-50 disabled:hover:bg-brand transition-colors shadow-[0_0_10px_rgba(255,51,102,0.4)] cursor-pointer"
               >
                 <Send className="w-4 h-4" />

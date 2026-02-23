@@ -1,6 +1,8 @@
-import { BrainCircuit, Layers } from 'lucide-react';
+import { BrainCircuit, Layers, Clock, FileCode, Image as ImageIcon, Terminal, Check, Loader2, AlertCircle, Activity } from 'lucide-react';
 import type { Message } from '../store';
+import type { ToolCall } from '../providers/types';
 import { cleanAssistantResponse } from '../utils/aiParsing';
+import type { QueuedMessage } from '../useArchitect';
 
 function ThoughtProcess({ reasoning, isThinking }: { reasoning: string, isThinking?: boolean }): React.ReactElement | null {
   if (!reasoning) return null;
@@ -21,18 +23,79 @@ function ThoughtProcess({ reasoning, isThinking }: { reasoning: string, isThinki
   );
 }
 
+
+function ToolActivity({ tools, isStreaming }: { tools?: ToolCall[], isStreaming?: boolean }): React.ReactElement | null {
+  if (!tools || tools.length === 0) return null;
+  return (
+    <div className="mb-3 space-y-1.5">
+      {tools.map((tool) => (
+        <div key={tool.id} className="flex items-start gap-2 text-[11px] font-mono text-gray-400 bg-bg-panel/50 p-1.5 rounded border border-border-dark border-dashed">
+          <div className="mt-0.5 flex-shrink-0">
+            {tool.status === 'running' || tool.status === 'pending' ? (
+              <Loader2 className="w-3 h-3 text-brand animate-spin" />
+            ) : tool.status === 'error' ? (
+              <AlertCircle className="w-3 h-3 text-red-500" />
+            ) : (
+              <Check className="w-3 h-3 text-green-500/70" />
+            )}
+          </div>
+          <div className="flex-1 break-all flex flex-col gap-0.5">
+            <span className={tool.status === 'error' ? 'text-red-400' : 'text-gray-300'}>
+               {tool.title || tool.name}
+            </span>
+            {isStreaming && (tool.status === 'running' || tool.status === 'pending') && (
+              <span className="text-gray-500 text-[10px]">Processing...</span>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CompletedToolActivity({ tools }: { tools?: ToolCall[] }): React.ReactElement | null {
+  if (!tools || tools.length === 0) return null;
+  return (
+    <details className="mb-3 group">
+      <summary className="flex items-center gap-2 cursor-pointer text-xs font-medium text-gray-500 hover:text-gray-300 transition-colors select-none">
+        <Terminal className="w-3.5 h-3.5" />
+        <span>View system activity ({tools.length})</span>
+      </summary>
+      <div className="mt-2 space-y-1.5 p-2 bg-bg-panel/40 border border-border-dark rounded-md">
+        {tools.map((tool) => (
+          <div key={tool.id} className="flex items-start gap-2 text-[11px] font-mono text-gray-400">
+             <div className="mt-0.5 flex-shrink-0 opacity-70">
+              {tool.status === 'error' ? (
+                <AlertCircle className="w-3 h-3 text-red-500" />
+              ) : (
+                <Check className="w-3 h-3 text-gray-400" />
+              )}
+            </div>
+            <div className="flex-1 break-all">
+              <span className={tool.status === 'error' ? 'text-red-400' : 'text-gray-400'}>
+                 {tool.title || tool.name}
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
 export function StreamingMessageBubble({ 
   streamingMessage, 
   continuationTurn 
 }: { 
-  streamingMessage: { content: string; reasoning: string | null };
+  streamingMessage: { content: string; reasoning: string | null; tools?: ToolCall[] };
   continuationTurn: number;
 }): React.ReactElement {
   return (
     <div className="p-3 rounded-lg text-sm leading-relaxed bg-brand/10 border border-brand/20 mr-8 text-gray-200">
       <div className="flex items-center justify-between mb-2">
-        <div className="text-xs font-semibold text-brand">
-          {continuationTurn > 1 ? `Architect (step ${continuationTurn})` : 'Architect (thinking...)'}
+        <div className="flex items-center gap-2 text-xs font-semibold text-brand">
+          <Activity className="w-3.5 h-3.5 animate-pulse" />
+          <span>{continuationTurn > 1 ? `Architect (step ${continuationTurn})` : 'Architect (synthesizing...)'}</span>
         </div>
         {continuationTurn > 1 && (
           <div className="flex items-center gap-1.5 text-[11px] text-gray-500">
@@ -41,6 +104,7 @@ export function StreamingMessageBubble({
           </div>
         )}
       </div>
+      {streamingMessage.tools && streamingMessage.tools.length > 0 && <ToolActivity tools={streamingMessage.tools} isStreaming />}
       {streamingMessage.reasoning && (
         <ThoughtProcess reasoning={streamingMessage.reasoning} isThinking />
       )}
@@ -48,6 +112,38 @@ export function StreamingMessageBubble({
         {cleanAssistantResponse(streamingMessage.content).replace(/<!--\s*CONTINUE\s*-->/g, '')}
         <span className="inline-block w-1.5 h-4 bg-brand ml-1 animate-pulse align-middle" />
       </div>
+    </div>
+  );
+}
+
+export function QueuedMessageBubble({ msg }: { msg: QueuedMessage }): React.ReactElement {
+  return (
+    <div className="p-3 rounded-lg text-sm leading-relaxed bg-border-dark/50 ml-8 border border-border-dark border-dashed opacity-80">
+      <div className="flex items-center gap-2 mb-2">
+        <Clock className="w-3.5 h-3.5 text-gray-500 animate-pulse" />
+        <span className="text-xs font-medium text-gray-500">Queued...</span>
+      </div>
+      
+      <div className="whitespace-pre-wrap font-mono text-[13px] text-gray-400">
+        {msg.prompt || <em>(No prompt text)</em>}
+      </div>
+
+      {(msg.images.length > 0 || msg.fileContexts.length > 0) && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {msg.images.length > 0 && (
+            <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-bg-dark border border-border-dark text-[11px] text-gray-400">
+              <ImageIcon className="w-3 h-3" />
+              <span>{msg.images.length} image{msg.images.length > 1 ? 's' : ''}</span>
+            </div>
+          )}
+          {msg.fileContexts.length > 0 && (
+            <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-bg-dark border border-border-dark text-[11px] text-gray-400">
+              <FileCode className="w-3 h-3" />
+              <span>{msg.fileContexts.length} file{msg.fileContexts.length > 1 ? 's' : ''}</span>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -62,6 +158,7 @@ export function MessageBubble({ msg }: { msg: Message }): React.ReactElement {
       }`}
     >
       {msg.role === 'assistant' && <div className="text-xs font-semibold text-brand mb-2">Architect</div>}
+      {msg.metadata?.tools && msg.metadata.tools.length > 0 && <CompletedToolActivity tools={msg.metadata.tools as ToolCall[]} />}
       {msg.reasoning && <ThoughtProcess reasoning={msg.reasoning} />}
       <div className="whitespace-pre-wrap font-mono text-[13px]">{msg.content}</div>
     </div>
@@ -114,6 +211,7 @@ export function ContinuationGroup({ steps }: { steps: { msg: Message; index: num
         )}
 
         {/* Final step reasoning */}
+        {finalStep.msg.metadata?.tools && finalStep.msg.metadata.tools.length > 0 && <CompletedToolActivity tools={finalStep.msg.metadata.tools as ToolCall[]} />}
         {finalStep.msg.reasoning && <ThoughtProcess reasoning={finalStep.msg.reasoning} />}
 
         {/* Final step content */}

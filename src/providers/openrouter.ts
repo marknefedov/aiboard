@@ -193,15 +193,20 @@ export class OpenRouterProvider implements AIProvider {
     return { ...result, usage };
   }
 
-  async retryMessage(history: Message[], errorDetail: string, config: ProviderConfig): Promise<AIResponse> {
+  async retryMessage(history: Message[], malformedResponse: string, errorDetail: string, config: ProviderConfig): Promise<AIResponse> {
     const { apiKey, model } = config;
 
     if (!apiKey) {
       throw new Error('API key not configured.');
     }
 
+        const historyWithMalformed = [
+      ...history,
+      { role: "assistant" as const, content: malformedResponse, metadata: { rawContent: malformedResponse } }
+    ];
+
     const messages = buildMessagesPayload(
-      history,
+      historyWithMalformed,
       `Your previous canvas_update JSON was malformed and could not be applied. Error: ${errorDetail}\n\nPlease re-output ONLY the corrected \`\`\`json canvas_update\`\`\` block. Do not repeat your explanation — just the fixed JSON.`,
       null,
       null,

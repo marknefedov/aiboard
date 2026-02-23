@@ -5,7 +5,7 @@ import { extractCanvasUpdate, cleanAssistantResponse } from './utils/aiParsing';
 import { getCanvasSnapshot, applyCanvasUpdate } from './utils/excalidrawHelpers';
 import { OpenRouterProvider } from './providers/openrouter';
 import { OpenCodeProvider } from './providers/opencode';
-import type { AIProvider, ProviderConfig } from './providers/types';
+import type { AIProvider, ProviderConfig, FileContext } from './providers/types';
 import { useChatInput } from './hooks/useChatInput';
 
 const MAX_RETRY_ATTEMPTS = 2;
@@ -34,40 +34,47 @@ function stripContinuationMarker(text: string): string {
  * Accepts messages explicitly instead of reaching into the store.
  */
 async function retryCanvasUpdate(
-  errorDetail: string,
+  initialMalformedResponse: string,
+  initialErrorDetail: string,
   api: ExcalidrawImperativeAPI,
   provider: AIProvider,
   messages: ReturnType<typeof useAppStore.getState>['messages'],
   config: ProviderConfig,
-): Promise<string> {
+): Promise<{ warning: string; fixedResponse?: string }> {
+  let currentMalformed = initialMalformedResponse;
+  let currentError = initialErrorDetail;
+
   for (let attempt = 1; attempt <= MAX_RETRY_ATTEMPTS; attempt++) {
     try {
-      const { content: retryText } = await provider.retryMessage(messages, errorDetail, config);
+      const { content: retryText } = await provider.retryMessage(messages, currentMalformed, currentError, config);
       const retryResult = extractCanvasUpdate(retryText);
 
       if (retryResult === null) {
-        errorDetail = `Retry ${attempt}: No canvas_update block found in response`;
+        currentError = `Retry ${attempt}: No canvas_update block found in response`;
+        currentMalformed = retryText;
         continue;
       }
 
       if (!retryResult.ok) {
-        errorDetail = `Retry ${attempt}: ${retryResult.error}`;
+        currentError = `Retry ${attempt}: ${retryResult.error}`;
+        currentMalformed = retryText;
         continue;
       }
 
       const applyResult = applyCanvasUpdate(retryResult.elements, api);
 
       if (applyResult.applied) {
-        return ''; // Success on retry
+        return { warning: '', fixedResponse: retryText }; // Success on retry
       }
 
-      errorDetail = `Retry ${attempt}: ${applyResult.error}`;
+      currentError = `Retry ${attempt}: ${applyResult.error}`;
+      currentMalformed = retryText;
     } catch (retryError: unknown) {
-      errorDetail = `Retry ${attempt} failed: ${retryError instanceof Error ? retryError.message : String(retryError)}`;
+      currentError = `Retry ${attempt} failed: ${retryError instanceof Error ? retryError.message : String(retryError)}`;
     }
   }
 
-  return `*(Warning: Failed to apply canvas update after ${MAX_RETRY_ATTEMPTS + 1} attempts. Last error: ${errorDetail})*`;
+  return { warning: `*(Warning: Failed to apply canvas update after ${MAX_RETRY_ATTEMPTS + 1} attempts. Last error: ${currentError})*` };
 }
 
 /**
@@ -79,25 +86,28 @@ async function tryApplyCanvasUpdate(
   provider: AIProvider,
   messages: ReturnType<typeof useAppStore.getState>['messages'],
   config: ProviderConfig,
-): Promise<{ warning: string; hadUpdate: boolean }> {
+): Promise<{ warning: string; hadUpdate: boolean; fixedResponse?: string }> {
   const updateResult = extractCanvasUpdate(responseText);
 
   if (updateResult === null) return { warning: '', hadUpdate: false };
 
   if (updateResult.ok) {
     const applyResult = applyCanvasUpdate(updateResult.elements, api);
-
     if (applyResult.applied) return { warning: '', hadUpdate: true };
 
+    const retryStatus = await retryCanvasUpdate(responseText, applyResult.error || 'Unknown hydration error', api, provider, messages, config);
     return {
-      warning: await retryCanvasUpdate(applyResult.error || 'Unknown hydration error', api, provider, messages, config),
+      warning: retryStatus.warning,
       hadUpdate: true,
+      fixedResponse: retryStatus.fixedResponse,
     };
   }
 
+  const retryStatus = await retryCanvasUpdate(responseText, updateResult.error, api, provider, messages, config);
   return {
-    warning: await retryCanvasUpdate(updateResult.error, api, provider, messages, config),
+    warning: retryStatus.warning,
     hadUpdate: true,
+    fixedResponse: retryStatus.fixedResponse,
   };
 }
 
@@ -106,13 +116,22 @@ interface TurnContext {
   type: 'initial' | 'continuation' | 'validation';
   stepCount: number;
   userImages: string[];
+  fileContexts: FileContext[];
+}
+
+export interface QueuedMessage {
+  id: string;
+  prompt: string;
+  images: string[];
+  fileContexts: FileContext[];
 }
 
 interface UseArchitectReturn {
   prompt: string;
   setPrompt: (value: string) => void;
   isLoading: boolean;
-  streamingMessage: { content: string; reasoning: string | null } | null;
+  streamingMessage: { content: string; reasoning: string | null; tools?: import('./providers/types').ToolCall[] } | null;
+  queuedMessages: QueuedMessage[];
   messages: ReturnType<typeof useAppStore.getState>['messages'];
   handleSubmit: (e?: React.FormEvent) => Promise<void>;
   apiKey: string;
@@ -133,8 +152,12 @@ export function useArchitect(
   setShowSettings: (show: boolean) => void
 ): UseArchitectReturn {
   const [isLoading, setIsLoading] = useState(false);
-  const [streamingMessage, setStreamingMessage] = useState<{ content: string; reasoning: string | null } | null>(null);
+  const [streamingMessage, setStreamingMessage] = useState<{ content: string; reasoning: string | null; tools?: import('./providers/types').ToolCall[] } | null>(null);
   const [continuationTurn, setContinuationTurn] = useState(0);
+
+  const processingRef = useRef(false);
+  const queueRef = useRef<QueuedMessage[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
 
   // Delegate input state to the extracted hook
   const chatInput = useChatInput();
@@ -144,6 +167,7 @@ export function useArchitect(
     apiKey, model, provider: providerType,
     opencodeModel, opencodeServerUrl,
     setContextUsage, setContextLimit, contextUsage, contextLimit,
+    fileContexts: storeFileContexts, clearFileContexts,
   } = useAppStore();
 
   const provider = useMemo(() => getProvider(providerType), [providerType]);
@@ -177,6 +201,8 @@ export function useArchitect(
 
   function clearMessages(): void {
     storeClearMessages();
+    queueRef.current = [];
+    setQueuedMessages([]);
     if (providerType === 'opencode') {
       openCodeProvider.resetSession();
     }
@@ -199,7 +225,6 @@ export function useArchitect(
     // Read history BEFORE adding the current user message, so the provider
     // receives it only once (via `prompt`) instead of duplicated in `history`.
     const currentMessages = useAppStore.getState().messages;
-    const currentFileContexts = useAppStore.getState().fileContexts;
 
     addMessage({
       role: 'user',
@@ -212,8 +237,8 @@ export function useArchitect(
       },
     });
 
-    setStreamingMessage({ content: '', reasoning: null });
-    const { content: responseText, reasoning, usage } = await provider.sendMessage({
+    setStreamingMessage({ content: "", reasoning: null, tools: [] });
+    const { content: responseText, reasoning, usage, tools } = await provider.sendMessage({
       prompt: ctx.prompt,
       imageBase64,
       canvasJson,
@@ -224,7 +249,7 @@ export function useArchitect(
         setStreamingMessage(update);
       },
       userImages: ctx.type === 'initial' && ctx.userImages.length > 0 ? ctx.userImages : undefined,
-      fileContexts: ctx.type === 'initial' ? currentFileContexts : undefined,
+      fileContexts: ctx.type === 'initial' && ctx.fileContexts.length > 0 ? ctx.fileContexts : undefined,
     }, providerConfig);
     setStreamingMessage(null);
 
@@ -255,32 +280,17 @@ export function useArchitect(
         rawContent: responseText,
         isContinuation: ctx.type !== 'validation' && (ctx.type !== 'initial' || shouldContinue),
         continuationStep: ctx.type === 'validation' ? undefined : ctx.stepCount,
+        tools,
       },
     });
 
     return { shouldContinue, hadCanvasUpdate };
   }
 
-  async function handleSubmit(e?: React.FormEvent): Promise<void> {
-    if (e) e.preventDefault();
-    if (!chatInput.prompt.trim() || !excalidrawAPI) return;
-
-    if (providerType === 'openrouter' && !apiKey) {
-      setShowSettings(true);
-      return;
-    }
-    if (providerType === 'opencode' && !opencodeModel) {
-      setShowSettings(true);
-      return;
-    }
-
-    const currentPrompt = chatInput.prompt;
-    chatInput.setPrompt('');
+  async function executeTask(task: QueuedMessage): Promise<void> {
+    processingRef.current = true;
     setIsLoading(true);
     setContinuationTurn(0);
-
-    const currentUserImages = [...chatInput.pendingImages];
-    chatInput.clearPendingImages();
 
     try {
       let turnCount = 0;
@@ -294,14 +304,15 @@ export function useArchitect(
         setIsLoading(true);
 
         const turnPrompt = isFirstTurn
-          ? currentPrompt
+          ? task.prompt
           : `[System: Your previous canvas_update (step ${turnCount - 1}) has been applied successfully. You are now on step ${turnCount}/${MAX_CONTINUATION_TURNS}. Here is a fresh screenshot and JSON of the updated canvas. Continue building the architecture — add the next batch of elements. Remember: do NOT re-output elements you already placed unless modifying them.]`;
 
         const result = await processTurn({
           prompt: turnPrompt,
           type: isFirstTurn ? 'initial' : 'continuation',
           stepCount: turnCount,
-          userImages: currentUserImages,
+          userImages: isFirstTurn ? task.images : [],
+          fileContexts: isFirstTurn ? task.fileContexts : [],
         });
         shouldContinue = result.shouldContinue;
         if (result.hadCanvasUpdate) anyCanvasUpdate = true;
@@ -326,6 +337,7 @@ export function useArchitect(
           type: 'validation',
           stepCount: turnCount + 1,
           userImages: [],
+          fileContexts: [],
         });
       }
 
@@ -334,6 +346,48 @@ export function useArchitect(
     } finally {
       setIsLoading(false);
       setContinuationTurn(0);
+      
+      const nextTask = queueRef.current.shift();
+      setQueuedMessages([...queueRef.current]);
+      
+      if (nextTask) {
+        // Yield to microtask queue to avoid deep stack, then process next
+        Promise.resolve().then(() => executeTask(nextTask));
+      } else {
+        processingRef.current = false;
+      }
+    }
+  }
+
+  async function handleSubmit(e?: React.FormEvent): Promise<void> {
+    if (e) e.preventDefault();
+    if (!chatInput.prompt.trim() || !excalidrawAPI) return;
+
+    if (providerType === 'openrouter' && !apiKey) {
+      setShowSettings(true);
+      return;
+    }
+    if (providerType === 'opencode' && !opencodeModel) {
+      setShowSettings(true);
+      return;
+    }
+
+    const newTask: QueuedMessage = {
+      id: crypto.randomUUID(),
+      prompt: chatInput.prompt,
+      images: [...chatInput.pendingImages],
+      fileContexts: [...storeFileContexts],
+    };
+
+    chatInput.setPrompt('');
+    chatInput.clearPendingImages();
+    clearFileContexts();
+
+    if (processingRef.current) {
+      queueRef.current.push(newTask);
+      setQueuedMessages([...queueRef.current]);
+    } else {
+      executeTask(newTask);
     }
   }
 
@@ -342,6 +396,7 @@ export function useArchitect(
     setPrompt: chatInput.setPrompt,
     isLoading,
     streamingMessage,
+    queuedMessages,
     messages,
     handleSubmit,
     apiKey,

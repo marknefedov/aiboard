@@ -218,7 +218,7 @@ export class OpenCodeProvider implements AIProvider {
     providerID: string,
     modelID: string,
     parts: OpenCodePart[],
-    onUpdate: (chunk: { content: string; reasoning: string | null }) => void,
+    onUpdate: (chunk: { content: string; reasoning: string | null; tools?: import('./types').ToolCall[] }) => void,
   ): Promise<AIResponse> {
     const textParts = new Map<string, string>();
     const reasoningParts = new Map<string, string>();
@@ -270,7 +270,8 @@ export class OpenCodeProvider implements AIProvider {
     const buildUpdate = () => {
       const content = getFullContent();
       const reasoning = getFullReasoning();
-      return extractThinking(content, reasoning || null);
+      const tools = Array.from(toolParts.entries()).map(([id, p]) => ({ id, name: p.tool, title: p.title, status: p.status as import('./types').ToolCall['status'] }));
+      return { ...extractThinking(content, reasoning || null), tools };
     };
 
     const processPart = (partID: string, messageID: string, type: 'text' | 'reasoning' | 'tool', data: any) => {
@@ -285,9 +286,7 @@ export class OpenCodeProvider implements AIProvider {
           updated = true;
         } else if (type === 'tool') {
           toolParts.set(partID, data);
-          if (data.status === 'completed' || data.status === 'error') {
-            toolParts.delete(partID);
-          }
+          
           updated = true;
         }
         if (updated) onUpdate(buildUpdate());
@@ -320,9 +319,7 @@ export class OpenCodeProvider implements AIProvider {
         for (const [partID, p] of Array.from(pendingToolParts.entries())) {
           if (p.messageID === messageID) {
             toolParts.set(partID, p);
-            if (p.status === 'completed' || p.status === 'error') {
-              toolParts.delete(partID);
-            }
+            
             pendingToolParts.delete(partID);
             updated = true;
           }
