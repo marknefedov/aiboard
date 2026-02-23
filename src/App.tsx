@@ -2,21 +2,26 @@ import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { Excalidraw } from '@excalidraw/excalidraw';
 import '@excalidraw/excalidraw/index.css';
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
-import { Send, Settings as SettingsIcon, Loader2, Sparkles, MessageSquare, ImagePlus, X, Trash2 } from 'lucide-react';
+import { Send, Settings as SettingsIcon, Loader2, Sparkles, MessageSquare, ImagePlus, X, Trash2, AtSign, FileCode } from 'lucide-react';
 import { SettingsModal } from './SettingsModal';
 import { useArchitect } from './useArchitect';
 import { groupMessages } from './utils/messageGrouping';
 import { MessageBubble, ContinuationGroup, StreamingMessageBubble } from './components/MessageBubble';
+import { FileExplorer } from './components/FileExplorer';
+import { useAppStore } from './store';
 
 export default function App() {
   const [excalidrawAPI, setExcalidrawAPI] = useState<ExcalidrawImperativeAPI | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showFileExplorer, setShowFileExplorer] = useState(false);
   
   const { 
     prompt, setPrompt, isLoading, streamingMessage, messages, handleSubmit, apiKey, continuationTurn,
     pendingImages, handleImageSelect, removePendingImage,
-    clearMessages, contextUsage, contextLimit,
+    clearMessages, contextUsage, contextLimit, providerType,
   } = useArchitect(excalidrawAPI, setShowSettings);
+
+  const { fileContexts, removeFileContext, clearFileContexts } = useAppStore();
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -48,6 +53,12 @@ export default function App() {
     return '#22c55e';                          // green
   }, [usageRatio]);
 
+  // Clear file contexts when clearing chat
+  const handleClearMessages = useCallback(() => {
+    clearMessages();
+    clearFileContexts();
+  }, [clearMessages, clearFileContexts]);
+
   return (
     <div className="flex h-screen w-screen bg-bg-dark text-gray-100 overflow-hidden font-sans">
       {/* Canvas Area (Left) */}
@@ -70,11 +81,16 @@ export default function App() {
             <div className="flex items-center gap-2">
                <MessageSquare className="w-4 h-4 text-gray-400" />
                <span className="font-medium text-sm text-gray-200">AI Architect</span>
+               {providerType === 'opencode' && (
+                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-brand/10 text-brand border border-brand/20">
+                   OpenCode
+                 </span>
+               )}
             </div>
             <div className="flex items-center gap-1">
               {messages.length > 0 && (
                 <button
-                  onClick={clearMessages}
+                  onClick={handleClearMessages}
                   disabled={isLoading}
                   className="p-1.5 hover:bg-border-dark rounded-md transition-colors text-gray-400 hover:text-white disabled:opacity-50 cursor-pointer"
                   title="Clear chat history (keeps canvas)"
@@ -145,6 +161,8 @@ export default function App() {
             className="hidden"
             onChange={handleImageSelect}
           />
+
+          {/* Pending images preview */}
           {pendingImages.length > 0 && (
             <div className="flex gap-2 mb-2 flex-wrap">
               {pendingImages.map((img, i) => (
@@ -161,11 +179,40 @@ export default function App() {
               ))}
             </div>
           )}
+
+          {/* File context chips (OpenCode only) */}
+          {fileContexts.length > 0 && (
+            <div className="flex gap-1.5 mb-2 flex-wrap">
+              {fileContexts.map((file, i) => (
+                <div
+                  key={`${file.path}-${i}`}
+                  className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-brand/10 border border-brand/20 text-[11px] font-mono text-brand group"
+                >
+                  <FileCode className="w-3 h-3 flex-shrink-0" />
+                  <span className="truncate max-w-[140px]" title={file.path}>
+                    {file.path.split('/').pop()}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeFileContext(i)}
+                    className="text-brand/50 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="relative">
             <textarea
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder={apiKey ? "Describe architectural changes..." : "Configure API Key first..."}
+              placeholder={
+                providerType === 'openrouter' && !apiKey
+                  ? "Configure API Key first..."
+                  : "Describe architectural changes..."
+              }
               className="w-full bg-bg-panel border border-border-dark rounded-xl pl-4 pr-20 py-3 text-sm focus:outline-none focus:ring-1 focus:ring-brand transition-all resize-none font-mono text-gray-200 placeholder:text-gray-600 shadow-inner"
               rows={3}
               onKeyDown={(e) => {
@@ -176,6 +223,18 @@ export default function App() {
               }}
             />
             <div className="absolute bottom-3 right-3 flex items-center gap-1.5">
+              {/* File reference button (OpenCode only) */}
+              {providerType === 'opencode' && (
+                <button
+                  type="button"
+                  onClick={() => setShowFileExplorer(true)}
+                  disabled={isLoading}
+                  className="p-1.5 text-gray-400 hover:text-brand hover:bg-brand/10 rounded-lg disabled:opacity-50 transition-colors cursor-pointer"
+                  title="Reference project files (@)"
+                >
+                  <AtSign className="w-4 h-4" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -198,6 +257,7 @@ export default function App() {
       </div>
 
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      {showFileExplorer && <FileExplorer onClose={() => setShowFileExplorer(false)} />}
     </div>
   );
 }

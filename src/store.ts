@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import type { FileContext } from './providers/types';
 
 export interface Message {
   role: 'user' | 'assistant';
@@ -20,11 +21,26 @@ export interface ContextUsage {
   totalTokens: number;
 }
 
+export type ProviderType = 'openrouter' | 'opencode';
+
 interface AppState {
+  // Provider selection
+  provider: ProviderType;
+  setProvider: (provider: ProviderType) => void;
+
+  // OpenRouter config
   apiKey: string;
   setApiKey: (key: string) => void;
   model: string;
   setModel: (model: string) => void;
+
+  // OpenCode config
+  opencodeServerUrl: string;
+  setOpencodeServerUrl: (url: string) => void;
+  opencodeModel: string;
+  setOpencodeModel: (model: string) => void;
+
+  // Chat state
   messages: Message[];
   addMessage: (msg: Message) => void;
   clearMessages: () => void;
@@ -32,15 +48,34 @@ interface AppState {
   setContextUsage: (usage: ContextUsage | null) => void;
   contextLimit: number | null;
   setContextLimit: (limit: number | null) => void;
+
+  // File contexts (OpenCode only)
+  fileContexts: FileContext[];
+  addFileContext: (file: FileContext) => void;
+  removeFileContext: (index: number) => void;
+  clearFileContexts: () => void;
 }
 
 export const useAppStore = create<AppState>()(
   persist(
     (set) => ({
+      // Provider
+      provider: 'openrouter',
+      setProvider: (provider) => set({ provider }),
+
+      // OpenRouter
       apiKey: '',
       setApiKey: (apiKey) => set({ apiKey }),
       model: 'moonshotai/kimi-k2.5',
       setModel: (model) => set({ model }),
+
+      // OpenCode
+      opencodeServerUrl: 'http://localhost:4096',
+      setOpencodeServerUrl: (opencodeServerUrl) => set({ opencodeServerUrl }),
+      opencodeModel: '',
+      setOpencodeModel: (opencodeModel) => set({ opencodeModel }),
+
+      // Chat
       messages: [],
       addMessage: (msg) => set((state) => ({ messages: [...state.messages, msg] })),
       clearMessages: () => set({ messages: [], contextUsage: null }),
@@ -48,10 +83,24 @@ export const useAppStore = create<AppState>()(
       setContextUsage: (contextUsage) => set({ contextUsage }),
       contextLimit: null,
       setContextLimit: (contextLimit) => set({ contextLimit }),
+
+      // File contexts
+      fileContexts: [],
+      addFileContext: (file) => set((state) => ({ fileContexts: [...state.fileContexts, file] })),
+      removeFileContext: (index) => set((state) => ({
+        fileContexts: state.fileContexts.filter((_, i) => i !== index),
+      })),
+      clearFileContexts: () => set({ fileContexts: [] }),
     }),
     {
       name: 'researchai-storage',
-      partialize: (state) => ({ apiKey: state.apiKey, model: state.model }), // Only persist keys and settings
+      partialize: (state) => ({
+        apiKey: state.apiKey,
+        model: state.model,
+        provider: state.provider,
+        opencodeServerUrl: state.opencodeServerUrl,
+        opencodeModel: state.opencodeModel,
+      }),
     }
   )
 );

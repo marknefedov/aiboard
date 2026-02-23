@@ -22,7 +22,7 @@ export async function fetchModelContextLength(apiKey: string, modelId: string): 
   }
 }
 
-function parseUsage(data: any): ContextUsage | null {
+export function parseUsage(data: any): ContextUsage | null {
   if (!data?.usage) return null;
   return {
     promptTokens: data.usage.prompt_tokens ?? 0,
@@ -31,7 +31,7 @@ function parseUsage(data: any): ContextUsage | null {
   };
 }
 
-function extractThinking(content: string, reasoning: string | null) {
+export function extractThinking(content: string, reasoning: string | null) {
   if (reasoning || !content.includes('<think>')) {
     return { content, reasoning };
   }

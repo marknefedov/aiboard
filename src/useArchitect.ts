@@ -1,14 +1,24 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
 import { useAppStore } from './store';
-import { askOpenRouter, askOpenRouterRetry, fetchModelContextLength } from './ai';
 import { extractCanvasUpdate, cleanAssistantResponse } from './utils/aiParsing';
 import { getCanvasSnapshot, applyCanvasUpdate } from './utils/excalidrawHelpers';
+import { OpenRouterProvider } from './providers/openrouter';
+import { OpenCodeProvider } from './providers/opencode';
+import type { AIProvider } from './providers/types';
 
 const MAX_RETRY_ATTEMPTS = 2;
 const MAX_CONTINUATION_TURNS = 10;
 const CONTINUATION_MARKER = '<!-- CONTINUE -->';
 
+// Singleton provider instances
+const openRouterProvider = new OpenRouterProvider();
+const openCodeProvider = new OpenCodeProvider();
+
+function getProvider(providerType: string): AIProvider {
+  if (providerType === 'opencode') return openCodeProvider;
+  return openRouterProvider;
+}
 
 /**
  * Check if a response contains the continuation marker.
@@ -29,13 +39,14 @@ function stripContinuationMarker(text: string): string {
  */
 async function retryCanvasUpdate(
   errorDetail: string,
-  api: ExcalidrawImperativeAPI
+  api: ExcalidrawImperativeAPI,
+  provider: AIProvider,
 ): Promise<string> {
   const currentMessages = useAppStore.getState().messages;
 
   for (let attempt = 1; attempt <= MAX_RETRY_ATTEMPTS; attempt++) {
     try {
-      const { content: retryText } = await askOpenRouterRetry(currentMessages, errorDetail);
+      const { content: retryText } = await provider.retryMessage(currentMessages, errorDetail);
       const retryResult = extractCanvasUpdate(retryText);
 
       if (retryResult === null) {
@@ -68,7 +79,8 @@ async function retryCanvasUpdate(
  */
 async function tryApplyCanvasUpdate(
   responseText: string,
-  api: ExcalidrawImperativeAPI
+  api: ExcalidrawImperativeAPI,
+  provider: AIProvider,
 ): Promise<{ warning: string; hadUpdate: boolean }> {
   const updateResult = extractCanvasUpdate(responseText);
 
@@ -79,10 +91,10 @@ async function tryApplyCanvasUpdate(
 
     if (applyResult.applied) return { warning: '', hadUpdate: true };
 
-    return { warning: await retryCanvasUpdate(applyResult.error || 'Unknown hydration error', api), hadUpdate: true };
+    return { warning: await retryCanvasUpdate(applyResult.error || 'Unknown hydration error', api, provider), hadUpdate: true };
   }
 
-  return { warning: await retryCanvasUpdate(updateResult.error, api), hadUpdate: true };
+  return { warning: await retryCanvasUpdate(updateResult.error, api, provider), hadUpdate: true };
 }
 
 export interface TurnContext {
@@ -104,19 +116,35 @@ export function useArchitect(
   const [continuationTurn, setContinuationTurn] = useState(0); // 0 = not in continuation, 1+ = current step number
   const [pendingImages, setPendingImages] = useState<string[]>([]);
   
-  const { messages, addMessage, clearMessages, apiKey, model, setContextUsage, setContextLimit, contextUsage, contextLimit } = useAppStore();
+  const {
+    messages, addMessage, clearMessages: storeClearMessages,
+    apiKey, model, provider: providerType,
+    opencodeModel,
+    setContextUsage, setContextLimit, contextUsage, contextLimit,
+  } = useAppStore();
 
-  // Fetch model context length when model or apiKey changes
+  // Get the active provider instance
+  const provider = useMemo(() => getProvider(providerType), [providerType]);
+
+  // Fetch model context length when model/apiKey/provider changes
   const fetchedModelRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!apiKey || !model) return;
-    if (fetchedModelRef.current === model) return; // Already fetched for this model
-    fetchedModelRef.current = model;
-    setContextLimit(null); // Reset while loading
-    fetchModelContextLength(apiKey, model).then((limit) => {
+    const currentModelKey = providerType === 'opencode'
+      ? `opencode:${opencodeModel}`
+      : `openrouter:${model}:${apiKey}`;
+
+    if (!currentModelKey || fetchedModelRef.current === currentModelKey) return;
+
+    // For OpenRouter, need apiKey; for OpenCode, need model
+    if (providerType === 'openrouter' && !apiKey) return;
+    if (providerType === 'opencode' && !opencodeModel) return;
+
+    fetchedModelRef.current = currentModelKey;
+    setContextLimit(null);
+    provider.getContextLimit().then((limit) => {
       if (limit !== null) setContextLimit(limit);
     });
-  }, [apiKey, model, setContextLimit]);
+  }, [apiKey, model, providerType, opencodeModel, setContextLimit, provider]);
 
   function addPendingImage(base64: string): void {
     setPendingImages(prev => [...prev, base64]);
@@ -124,6 +152,14 @@ export function useArchitect(
 
   function removePendingImage(index: number): void {
     setPendingImages(prev => prev.filter((_, i) => i !== index));
+  }
+
+  // Enhanced clearMessages that also resets OpenCode session
+  function clearMessages(): void {
+    storeClearMessages();
+    if (providerType === 'opencode') {
+      openCodeProvider.resetSession();
+    }
   }
 
   /**
@@ -156,21 +192,23 @@ export function useArchitect(
 
     // Get current messages for API call AFTER adding user message
     const currentMessages = useAppStore.getState().messages;
+    const currentFileContexts = useAppStore.getState().fileContexts;
 
     // Stream the AI response
     setStreamingMessage({ content: '', reasoning: null });
-    const { content: responseText, reasoning, usage } = await askOpenRouter(
-      ctx.prompt,
+    const { content: responseText, reasoning, usage } = await provider.sendMessage({
+      prompt: ctx.prompt,
       imageBase64,
       canvasJson,
       viewportContext,
-      currentMessages,
-      (update) => {
+      history: currentMessages,
+      onUpdate: (update) => {
         setIsLoading(false);
         setStreamingMessage(update);
       },
-      ctx.type === 'initial' && ctx.userImages.length > 0 ? ctx.userImages : undefined,
-    );
+      userImages: ctx.type === 'initial' && ctx.userImages.length > 0 ? ctx.userImages : undefined,
+      fileContexts: ctx.type === 'initial' ? currentFileContexts : undefined,
+    });
     setStreamingMessage(null);
 
     // Update context usage tracking
@@ -179,7 +217,7 @@ export function useArchitect(
     }
 
     // Apply canvas update (with retry logic)
-    const { warning: canvasWarning, hadUpdate: hadCanvasUpdate } = await tryApplyCanvasUpdate(responseText, excalidrawAPI);
+    const { warning: canvasWarning, hadUpdate: hadCanvasUpdate } = await tryApplyCanvasUpdate(responseText, excalidrawAPI, provider);
 
     // Check for continuation marker BEFORE stripping it
     const shouldContinue = hasContinuationMarker(responseText);
@@ -227,7 +265,13 @@ export function useArchitect(
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!prompt.trim() || !excalidrawAPI) return;
-    if (!apiKey) {
+
+    // Check provider-specific config
+    if (providerType === 'openrouter' && !apiKey) {
+      setShowSettings(true);
+      return;
+    }
+    if (providerType === 'opencode' && !opencodeModel) {
       setShowSettings(true);
       return;
     }
@@ -311,5 +355,6 @@ export function useArchitect(
     clearMessages,
     contextUsage,
     contextLimit,
+    providerType,
   };
 }

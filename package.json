@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@excalidraw/excalidraw": "^0.18.0",
+    "@opencode-ai/sdk": "^1.2.10",
     "@tailwindcss/vite": "^4.2.0",
     "lucide-react": "^0.575.0",
     "react": "^19.2.0",
