@@ -222,8 +222,11 @@ export class OpenCodeProvider implements AIProvider {
     // Start SSE event listener BEFORE sending the prompt
     const eventSource = new EventSource(`${serverUrl}/event`);
 
-    let fullContent = '';
-    let fullReasoning = '';
+    // Use Maps keyed by part ID to correctly accumulate content from multiple
+    // text/reasoning parts (e.g. text before and after tool calls).
+    const textParts = new Map<string, string>();
+    const reasoningParts = new Map<string, string>();
+    const toolParts = new Map<string, { tool: string; title?: string; status: string }>();
     let usage: ContextUsage | null = null;
     let assistantMessageId: string | null = null;
     let resolvePromise: (value: AIResponse) => void;
@@ -238,12 +241,37 @@ export class OpenCodeProvider implements AIProvider {
       eventSource.close();
     };
 
+    /** Combine all text parts in insertion order, with tool status interleaved. */
+    const getFullContent = (): string => {
+      const texts = Array.from(textParts.values());
+      // Append a summary line for any actively running tools
+      const activeTools = Array.from(toolParts.values())
+        .filter(t => t.status === 'pending' || t.status === 'running');
+      if (activeTools.length > 0) {
+        const toolLines = activeTools
+          .map(t => `*Running: ${t.title || t.tool}...*`)
+          .join('\n');
+        texts.push(toolLines);
+      }
+      return texts.join('\n\n');
+    };
+
+    const getFullReasoning = (): string => {
+      return Array.from(reasoningParts.values()).join('\n\n');
+    };
+
+    const buildUpdate = () => {
+      const content = getFullContent();
+      const reasoning = getFullReasoning();
+      return extractThinking(content, reasoning || null);
+    };
+
     eventSource.onmessage = (event) => {
       try {
         const parsed = JSON.parse(event.data);
         const payload = parsed.payload ?? parsed;
 
-        // Handle message part updates (streaming text/reasoning)
+        // Handle message part updates (streaming text/reasoning/tool)
         if (payload.type === 'message.part.updated') {
           const part = payload.properties?.part;
           if (!part) return;
@@ -252,13 +280,21 @@ export class OpenCodeProvider implements AIProvider {
           if (part.sessionID !== sessionId) return;
 
           if (part.type === 'text') {
-            fullContent = part.text || '';
-            const result = extractThinking(fullContent, fullReasoning || null);
-            onUpdate(result);
+            textParts.set(part.id, part.text || '');
+            onUpdate(buildUpdate());
           } else if (part.type === 'reasoning') {
-            fullReasoning = part.text || '';
-            const result = extractThinking(fullContent, fullReasoning || null);
-            onUpdate(result);
+            reasoningParts.set(part.id, part.text || '');
+            onUpdate(buildUpdate());
+          } else if (part.type === 'tool') {
+            const state = part.state;
+            const status: string = state?.status || 'pending';
+            const title: string | undefined = state?.title;
+            toolParts.set(part.id, { tool: part.tool, title, status });
+            // When a tool completes or errors, remove it from active display
+            if (status === 'completed' || status === 'error') {
+              toolParts.delete(part.id);
+            }
+            onUpdate(buildUpdate());
           }
         }
 
@@ -275,8 +311,9 @@ export class OpenCodeProvider implements AIProvider {
           // Check if the message is complete (has time.completed)
           if (info.time?.completed) {
             cleanup();
-            const result = extractThinking(fullContent, fullReasoning || null);
-            resolvePromise({ ...result, usage });
+            // Clear tool indicators for final content
+            toolParts.clear();
+            resolvePromise({ ...buildUpdate(), usage });
           }
         }
 
@@ -284,8 +321,8 @@ export class OpenCodeProvider implements AIProvider {
         if (payload.type === 'session.idle') {
           if (payload.properties?.sessionID === sessionId && assistantMessageId) {
             cleanup();
-            const result = extractThinking(fullContent, fullReasoning || null);
-            resolvePromise({ ...result, usage });
+            toolParts.clear();
+            resolvePromise({ ...buildUpdate(), usage });
           }
         }
 
@@ -304,10 +341,11 @@ export class OpenCodeProvider implements AIProvider {
 
     eventSource.onerror = () => {
       cleanup();
+      const content = getFullContent();
       // If we already have content, resolve with what we have
-      if (fullContent) {
-        const result = extractThinking(fullContent, fullReasoning || null);
-        resolvePromise!({ ...result, usage });
+      if (content) {
+        toolParts.clear();
+        resolvePromise!({ ...buildUpdate(), usage });
       } else {
         rejectPromise!(new Error('Lost connection to OpenCode server'));
       }
@@ -332,9 +370,10 @@ export class OpenCodeProvider implements AIProvider {
     // Set a timeout fallback (5 minutes)
     const timeout = setTimeout(() => {
       cleanup();
-      if (fullContent) {
-        const result = extractThinking(fullContent, fullReasoning || null);
-        resolvePromise!({ ...result, usage });
+      const content = getFullContent();
+      if (content) {
+        toolParts.clear();
+        resolvePromise!({ ...buildUpdate(), usage });
       } else {
         rejectPromise!(new Error('OpenCode request timed out'));
       }

@@ -196,6 +196,11 @@ export function useArchitect(
       return { shouldContinue: false, hadCanvasUpdate: false };
     }
 
+    // Read history BEFORE adding the current user message, so the provider
+    // receives it only once (via `prompt`) instead of duplicated in `history`.
+    const currentMessages = useAppStore.getState().messages;
+    const currentFileContexts = useAppStore.getState().fileContexts;
+
     addMessage({
       role: 'user',
       content: ctx.prompt,
@@ -206,9 +211,6 @@ export function useArchitect(
         continuationStep: ctx.stepCount,
       },
     });
-
-    const currentMessages = useAppStore.getState().messages;
-    const currentFileContexts = useAppStore.getState().fileContexts;
 
     setStreamingMessage({ content: '', reasoning: null });
     const { content: responseText, reasoning, usage } = await provider.sendMessage({

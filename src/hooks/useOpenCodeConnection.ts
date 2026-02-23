@@ -35,7 +35,9 @@ export function useOpenCodeConnection(serverUrl: string, isActive: boolean): Use
     try {
       const data = await fetchOpenCodeModels(url);
       const opts: ModelOption[] = [];
+      const connectedSet = new Set(data.connected);
       for (const prov of data.providers) {
+        if (!connectedSet.has(prov.id)) continue;
         if (!prov.models) continue;
         for (const [modelKey, modelData] of Object.entries(prov.models)) {
           opts.push({
